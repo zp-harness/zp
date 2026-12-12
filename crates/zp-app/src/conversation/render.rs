@@ -2909,7 +2909,7 @@ impl Render for ConversationView {
             )
             .on_action(
                 cx.listener(|this, _: &crate::actions::AcceptCompletion, window, cx| {
-                    this.accept_completion(None, window, cx);
+                    this.accept_completion(None, true, window, cx);
                 }),
             )
             .on_action(
@@ -3051,6 +3051,14 @@ impl ConversationView {
                 .children(completion.items.iter().enumerate().map(|(index, item)| {
                     let selected = index == completion.selected;
                     let options = completion.kind == super::composer::CompletionKind::Option;
+                    // Keep the matched name visible even when the parent path is long.
+                    let (label, detail) = if completion.kind == super::composer::CompletionKind::File
+                        && let Some(slash) = item.label.trim_end_matches('/').rfind('/')
+                    {
+                        (&item.label[slash + 1..], &item.label[..=slash])
+                    } else {
+                        (item.label.as_str(), item.detail.as_str())
+                    };
                     div()
                         .id(("completion-item", index))
                         .flex()
@@ -3070,7 +3078,7 @@ impl ConversationView {
                                 .flex_shrink_0()
                                 .font_family(mono.clone())
                                 .text_size(px(12.))
-                                .child(item.label.clone()),
+                                .child(label.to_owned()),
                         )
                         .child(
                             div()
@@ -3078,10 +3086,10 @@ impl ConversationView {
                                 .truncate()
                                 .text_size(px(12.))
                                 .text_color(colors.text_muted)
-                                .child(item.detail.clone()),
+                                .child(detail.to_owned()),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.accept_completion(Some(index), window, cx);
+                            this.accept_completion(Some(index), false, window, cx);
                         }))
                 }))
                 .child(
@@ -3095,7 +3103,7 @@ impl ConversationView {
                                 "↑↓ to choose · Tab or Enter to complete · Esc to close"
                             }
                             super::composer::CompletionKind::File => {
-                                "↑↓ to choose · Tab or Enter to insert (a folder opens) · Esc to close"
+                                "↑↓ to choose · Enter to insert · Tab to browse folders · Esc to close"
                             }
                             super::composer::CompletionKind::Skill => {
                                 "↑↓ to choose · Tab or Enter to insert · Esc to close"

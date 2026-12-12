@@ -171,6 +171,25 @@ pub fn build_message(
     let mut attached: Vec<ImageAttachment> = Vec::new();
     for reference in references(text) {
         let path = zp_tools::resolve_path(cwd, &reference);
+        if path.is_dir() {
+            // Attach only the immediate listing, never the contents of an entire tree.
+            const MAX_CHILDREN: usize = 200;
+            let entries = directory_entries(&path, MAX_CHILDREN + 1);
+            let name = reference.trim_end_matches('/');
+            blocks.push_str(&format!("<file name=\"{name}/\">\nDirectory listing:\n"));
+            for entry in entries.iter().take(MAX_CHILDREN) {
+                blocks.push_str(&entry.path);
+                if entry.dir {
+                    blocks.push('/');
+                }
+                blocks.push('\n');
+            }
+            if entries.len() > MAX_CHILDREN {
+                blocks.push_str("… (listing truncated)\n");
+            }
+            blocks.push_str("</file>\n");
+            continue;
+        }
         if !path.is_file() {
             continue;
         }
@@ -233,23 +252,34 @@ pub struct PathEntry {
     pub dir: bool,
 }
 
-/// The project's files and the folders that contain them, sorted (`.gitignore` respected).
+/// Project paths, including empty folders, respecting ignore rules.
 pub fn project_entries(cwd: &Path, limit: usize) -> Vec<PathEntry> {
-    let files = project_files(cwd, limit);
-    let mut dirs = std::collections::BTreeSet::new();
-    for file in &files {
-        let mut path = file.as_str();
-        while let Some((parent, _)) = path.rsplit_once('/') {
-            if !dirs.insert(parent.to_owned()) {
-                break;
+    walk_entries(cwd, None, limit)
+}
+
+/// Browse an explicitly requested directory without indexing its descendants.
+pub fn directory_entries(cwd: &Path, limit: usize) -> Vec<PathEntry> {
+    walk_entries(cwd, Some(1), limit)
+}
+
+fn walk_entries(cwd: &Path, depth: Option<usize>, limit: usize) -> Vec<PathEntry> {
+    let mut entries: Vec<_> = ignore::WalkBuilder::new(cwd)
+        .max_depth(depth)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.depth() > 0)
+        .filter_map(|entry| {
+            let kind = entry.file_type()?;
+            if !kind.is_dir() && !kind.is_file() {
+                return None;
             }
-            path = parent;
-        }
-    }
-    let mut entries: Vec<PathEntry> = dirs
-        .into_iter()
-        .map(|path| PathEntry { path, dir: true })
-        .chain(files.into_iter().map(|path| PathEntry { path, dir: false }))
+            let relative = entry.path().strip_prefix(cwd).ok()?;
+            Some(PathEntry {
+                path: relative.to_string_lossy().replace('\\', "/"),
+                dir: kind.is_dir(),
+            })
+        })
+        .take(limit)
         .collect();
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     entries
@@ -257,7 +287,7 @@ pub fn project_entries(cwd: &Path, limit: usize) -> Vec<PathEntry> {
 
 /// Completions for `query`, what follows `@`. An empty query, or one ending in `/`, lists
 /// what that folder contains (folders first); otherwise (or when there is no such folder)
-/// the best fuzzy matches, paths starting with the query first.
+/// rank matches across the tree by exact path, file name, then fuzzy score.
 pub fn complete_path<'a>(
     entries: &'a [PathEntry],
     query: &str,
@@ -276,24 +306,44 @@ pub fn complete_path<'a>(
             .collect();
         children.sort_by(|a, b| b.dir.cmp(&a.dir).then(a.path.cmp(&b.path)));
         children.truncate(limit);
-        if !children.is_empty() || query.is_empty() {
+        if !children.is_empty()
+            || query.is_empty()
+            || entries
+                .iter()
+                .any(|e| e.dir && e.path.to_lowercase() == prefix.trim_end_matches('/'))
+        {
             return children;
         }
     }
     let lower = query.to_lowercase();
-    let mut scored: Vec<(i64, &PathEntry)> = entries
+    let mut scored: Vec<_> = entries
         .iter()
         .filter_map(|entry| {
-            let shown = if entry.dir {
-                format!("{}/", entry.path)
+            let path = entry.path.to_lowercase();
+            let name = path.rsplit('/').next()?;
+            let rank = if path == lower {
+                6
+            } else if name == lower {
+                5
+            } else if name.starts_with(&lower) || (lower.contains('/') && path.starts_with(&lower))
+            {
+                4
+            } else if name.contains(&lower) {
+                3
+            } else if path.starts_with(&lower) {
+                2
             } else {
-                entry.path.clone()
+                1
             };
-            let mut score = fuzzy_score(&shown, query)?;
-            if shown.to_lowercase().starts_with(&lower) {
-                score += 1_000_000;
-            }
-            Some((score, entry))
+            // A greedy path match can consume letters in an unrelated parent folder.
+            let score = if let Some(score) = fuzzy_score(name, &lower) {
+                score - (path.len() - name.len()) as i64
+            } else if entry.dir && lower.ends_with('/') {
+                fuzzy_score(&format!("{path}/"), &lower)?
+            } else {
+                fuzzy_score(&path, &lower)?
+            };
+            Some(((rank, score), entry))
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.path.cmp(&b.1.path)));
@@ -336,7 +386,7 @@ pub fn fuzzy_score(candidate: &str, query: &str) -> Option<i64> {
     for q in query.to_lowercase().chars() {
         let found = lower[position..].find(q)? + position;
         score += 1;
-        if previous.is_some_and(|p| p + 1 == found) {
+        if previous == Some(found) {
             score += 5;
         }
         if found >= name_start {
@@ -345,8 +395,8 @@ pub fn fuzzy_score(candidate: &str, query: &str) -> Option<i64> {
         if found == name_start || lower[..found].ends_with(['/', '_', '-', '.']) {
             score += 4;
         }
-        previous = Some(found);
         position = found + q.len_utf8();
+        previous = Some(position);
     }
     // Shorter paths first among equals.
     Some(score * 1000 - candidate.len() as i64)
@@ -441,6 +491,32 @@ mod tests {
         assert_eq!(shown("src/u"), ["src/ui/", "src/ui/view.rs"]);
         assert_eq!(shown("sr/")[0], "src/", "no such folder: a fuzzy match");
         assert_eq!(shown("main")[..2], ["src/main.rs", "scripts/main.sh"]);
+    }
+
+    #[test]
+    fn ranks_nested_names_and_lists_empty_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in [
+            "main.rs.bak",
+            "app/main.rs",
+            "src/deep/main.rs",
+            "src/deep/main.rsx",
+        ] {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        std::fs::create_dir(dir.path().join("empty")).unwrap();
+        let entries = project_entries(dir.path(), 100);
+        let best = complete_path(&entries, "MAIN.rs", 2);
+        assert_eq!(best[0].path, "app/main.rs");
+        assert_eq!(best[1].path, "src/deep/main.rs");
+        assert_eq!(
+            complete_path(&entries, "sdp/mrs", 1)[0].path,
+            "src/deep/main.rs"
+        );
+        assert!(complete_path(&entries, "empty", 1)[0].dir);
+        assert!(complete_path(&entries, "empty/", 10).is_empty());
     }
 
     #[test]

@@ -289,7 +289,8 @@ pub struct ConversationView {
     completion_scroll: ScrollHandle,
     /// The draft the user closed the menu for (not reopened until it changes).
     suppress_completion: Option<String>,
-    /// Project files for `@` completion.
+    /// Empty for the project index, otherwise the directory being browsed outside it.
+    file_scope: String,
     /// Files and folders for `@` completion, and when they were listed.
     file_list: Option<(Arc<Vec<zp_core::attachments::PathEntry>>, Instant)>,
     loading_files: bool,
@@ -438,6 +439,7 @@ impl ConversationView {
             completion: None,
             completion_scroll: ScrollHandle::new(),
             suppress_completion: None,
+            file_scope: String::new(),
             file_list: None,
             loading_files: false,
             attachments: Vec::new(),
@@ -1644,7 +1646,7 @@ impl ConversationView {
                     _ => true,
                 })
         });
-        if complete && self.accept_completion(None, window, cx) {
+        if complete && self.accept_completion(None, false, window, cx) {
             return;
         }
         self.completion = None;

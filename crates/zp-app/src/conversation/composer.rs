@@ -26,6 +26,21 @@ const FILE_LIMIT: usize = 20_000;
 /// Age after which the listed files are read again (in the background) as `@` is typed.
 const FILES_STALE: Duration = Duration::from_secs(15);
 
+fn insert_path(draft: &str, range: Range<usize>, path: &str, browse: bool) -> (String, usize) {
+    let (before, after) = (&draft[..range.start], &draft[range.end..]);
+    let mut inserted = reference(path, browse);
+    let mut caret = before.len() + inserted.len();
+    if !browse {
+        if let Some(space) = after.chars().next().filter(|c| c.is_whitespace()) {
+            caret += space.len_utf8();
+        } else {
+            inserted.push(' ');
+            caret += 1;
+        }
+    }
+    (format!("{before}{inserted}{after}"), caret)
+}
+
 /// A built-in `/` command.
 pub struct BuiltinCommand {
     pub name: &'static str,
@@ -101,6 +116,10 @@ pub enum CompletionAction {
     Insert {
         text: String,
         caret: usize,
+    },
+    /// Enter selects the folder, Tab continues browsing from it.
+    Folder {
+        range: Range<usize>,
     },
     /// Switches to the model with this qualified id.
     Model(String),
@@ -346,37 +365,32 @@ impl ConversationView {
         }
         // `@path` at the caret, also in the middle of the text.
         let at = reference_at(draft, caret)?;
-        let entries = self.project_entries(cx)?;
-        let (before, after) = (&draft[..at.range.start], &draft[at.range.end..]);
-        let items: Vec<CompletionItem> = complete_path(&entries, &at.query, MENU_ITEMS)
+        // Outside the project only list the explicitly typed directory. In particular
+        // `@../` must not recursively index every sibling repository.
+        let (scope, query) = if at.query.starts_with("../") {
+            at.query.split_at(at.query.rfind('/').unwrap() + 1)
+        } else {
+            ("", at.query.as_str())
+        };
+        let entries = self.project_entries(scope, cx)?;
+        let items: Vec<_> = complete_path(&entries, query, MENU_ITEMS)
             .into_iter()
             .map(|entry| {
-                // A file ends the reference; a folder stays open to pick what is in it.
-                let mut inserted = reference(&entry.path, entry.dir);
-                if !entry.dir && !after.starts_with(char::is_whitespace) {
-                    inserted.push(' ');
-                }
-                let text = format!("{before}{inserted}{after}");
-                // After a file, past the space that ends it.
-                let space = !entry.dir && !inserted.ends_with(' ');
-                let caret = before.len()
-                    + inserted.len()
-                    + if space {
-                        after.chars().next().map_or(0, char::len_utf8)
-                    } else {
-                        0
+                let path = format!("{scope}{}", entry.path);
+                if entry.dir {
+                    return CompletionItem {
+                        label: format!("{path}/"),
+                        detail: "folder".to_owned(),
+                        action: CompletionAction::Folder {
+                            range: at.range.clone(),
+                        },
+                        current: false,
                     };
+                }
+                let (text, caret) = insert_path(draft, at.range.clone(), &path, false);
                 CompletionItem {
-                    label: if entry.dir {
-                        format!("{}/", entry.path)
-                    } else {
-                        entry.path.clone()
-                    },
-                    detail: if entry.dir {
-                        "folder".to_owned()
-                    } else {
-                        String::new()
-                    },
+                    label: path,
+                    detail: String::new(),
                     action: CompletionAction::Insert { text, caret },
                     current: false,
                 }
@@ -563,26 +577,44 @@ impl ConversationView {
 
     /// The project's files and folders, loaded in the background on first use and read
     /// again when stale (the old list is offered meanwhile).
-    fn project_entries(&mut self, cx: &mut Context<Self>) -> Option<Arc<Vec<PathEntry>>> {
+    fn project_entries(
+        &mut self,
+        scope: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<Vec<PathEntry>>> {
+        if self.file_scope != scope {
+            self.file_scope = scope.to_owned();
+            self.file_list = None;
+        }
         let stale = self
             .file_list
             .as_ref()
             .is_none_or(|(_, loaded)| loaded.elapsed() >= FILES_STALE);
         if stale && !self.loading_files {
             self.loading_files = true;
-            let root = self.root.clone();
-            let task = cx
-                .background_executor()
-                .spawn(async move { zp_core::attachments::project_entries(&root, FILE_LIMIT) });
+            let root = self.root.join(scope);
+            let scope = scope.to_owned();
+            let project = scope.is_empty();
+            let task = cx.background_executor().spawn(async move {
+                if project {
+                    zp_core::attachments::project_entries(&root, FILE_LIMIT)
+                } else {
+                    zp_core::attachments::directory_entries(&root, FILE_LIMIT)
+                }
+            });
             cx.spawn(async move |this, cx| {
                 let entries = Arc::new(task.await);
                 let _ = this.update(cx, |this, cx| {
+                    this.loading_files = false;
+                    if this.file_scope != scope {
+                        this.update_completion(cx);
+                        return;
+                    }
                     let changed = this
                         .file_list
                         .as_ref()
                         .is_none_or(|(old, _)| **old != *entries);
                     this.file_list = Some((entries, Instant::now()));
-                    this.loading_files = false;
                     if changed {
                         this.update_completion(cx);
                     }
@@ -616,6 +648,7 @@ impl ConversationView {
     pub(crate) fn accept_completion(
         &mut self,
         index: Option<usize>,
+        browse: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -627,6 +660,9 @@ impl ConversationView {
         };
         let (text, caret) = match item.action.clone() {
             CompletionAction::Insert { text, caret } => (text, caret),
+            CompletionAction::Folder { range } => {
+                insert_path(self.composer.read(cx).as_str(), range, &item.label, browse)
+            }
             action => {
                 self.composer
                     .update(cx, |composer, cx| composer.emplace("", cx));
@@ -637,7 +673,9 @@ impl ConversationView {
                     CompletionAction::Permissions(mode) => {
                         self.select_permission_mode(mode, window, cx)
                     }
-                    CompletionAction::Insert { .. } => unreachable!(),
+                    CompletionAction::Insert { .. } | CompletionAction::Folder { .. } => {
+                        unreachable!()
+                    }
                 }
                 return true;
             }

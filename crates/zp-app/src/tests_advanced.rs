@@ -907,3 +907,59 @@ fn at_completion_works_at_the_caret_browses_folders_and_quotes_spaces(cx: &mut T
         "the quoted file is attached"
     );
 }
+
+#[gpui::test]
+fn at_completion_selects_folders_and_browses_parent_paths(cx: &mut TestAppContext) {
+    let faux = FauxProvider::default();
+    faux.push(FauxResponse::text("seen"));
+    faux.push(FauxResponse::text("listed"));
+    let _data = setup_models(cx, &[&faux], false);
+    let (_dir, parent) = project_dir();
+    let project = parent.join("app");
+    write(project.join("src/main.rs"), "local");
+    write(parent.join("shared docs/file.txt"), "outside");
+    write(parent.join("readme.txt"), "parent");
+    let window = open(cx, &project);
+    let conversation = active(window, cx);
+    let labels = |cx: &mut TestAppContext| {
+        conversation.read_with(cx, |view, _| {
+            view.completion()
+                .map(|c| c.items.iter().map(|i| i.label.clone()).collect::<Vec<_>>())
+        })
+    };
+    let draft = |cx: &mut TestAppContext| conversation.read_with(cx, |v, cx| v.draft(cx));
+    set_draft(window, "@../", cx);
+    wait_until(cx, |cx| labels(cx).is_some());
+    assert_eq!(
+        labels(cx).unwrap(),
+        ["../app/", "../shared docs/", "../readme.txt"]
+    );
+    cx.dispatch_action(window.into(), crate::actions::CompletionNext);
+    cx.dispatch_action(window.into(), crate::actions::AcceptCompletion);
+    wait_until(cx, |cx| {
+        labels(cx).is_some_and(|l| l[0] == "../shared docs/file.txt")
+    });
+    cx.dispatch_action(window.into(), crate::actions::SendMessage);
+    cx.run_until_parked();
+    assert_eq!(draft(cx), "@\"../shared docs/file.txt\" ");
+
+    cx.dispatch_action(window.into(), crate::actions::SendMessage);
+    idle(&conversation, 2, cx);
+    assert!(text_of(&last_prompt(&faux)).contains("\noutside\n</file>"));
+
+    set_draft(window, "list @../sha", cx);
+    wait_until(cx, |cx| labels(cx).is_some());
+    cx.dispatch_action(window.into(), crate::actions::SendMessage);
+    cx.run_until_parked();
+    assert_eq!(draft(cx), "list @\"../shared docs/\" ");
+    assert!(labels(cx).is_none());
+    cx.dispatch_action(window.into(), crate::actions::SendMessage);
+    idle(&conversation, 4, cx);
+    let sent = text_of(&last_prompt(&faux));
+    assert!(sent.contains("Directory listing:\nfile.txt\n"));
+    assert!(!sent.contains("outside"));
+
+    set_draft(window, "@main", cx);
+    wait_until(cx, |cx| labels(cx).is_some());
+    assert_eq!(labels(cx).unwrap(), ["src/main.rs"]);
+}
