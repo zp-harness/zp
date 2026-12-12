@@ -403,7 +403,7 @@ impl ConversationView {
                 div()
                     .id(("permission-mode", index))
                     .flex()
-                    .gap_2()
+                    .flex_col()
                     .px_2()
                     .py_1()
                     .rounded(px(4.))
@@ -411,21 +411,36 @@ impl ConversationView {
                     .hover(|s| s.bg(colors.surface_hover))
                     .when_some(mode_color, |this, color| this.text_color(color))
                     .child(
-                        render::picker_checkmark(
-                            mode == current,
-                            mode_color.unwrap_or(colors.text),
-                        )
-                        .mt_0p5(),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                render::picker_checkmark(
+                                    mode == current,
+                                    mode_color.unwrap_or(colors.text),
+                                )
+                                .when(mode == current, |item| {
+                                    item.debug_selector(|| "selected-permission-check".into())
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .when(mode == current, |item| {
+                                        item.debug_selector(|| "selected-permission-label".into())
+                                    })
+                                    .child(mode.label()),
+                            ),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
                             .flex()
-                            .flex_col()
-                            .child(mode.label())
+                            .gap_2()
+                            .child(render::picker_checkmark(false, colors.text))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_size(px(11.))
                                     .text_color(colors.text_muted)
                                     .child(mode.description()),

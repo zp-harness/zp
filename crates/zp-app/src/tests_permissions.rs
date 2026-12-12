@@ -279,6 +279,13 @@ fn permission_modes_render_with_picker_open_and_closed(cx: &mut TestAppContext) 
             })
             .unwrap();
         cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let check = visual.debug_bounds("selected-permission-check").unwrap();
+        let label = visual.debug_bounds("selected-permission-label").unwrap();
+        assert!(
+            (f32::from(check.center().y - label.center().y)).abs() <= 0.5,
+            "{mode:?}"
+        );
     }
 }
 
