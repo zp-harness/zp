@@ -26,6 +26,7 @@ pub fn editable_text(id: impl Into<ElementId>) -> EditableTextElement {
         state_entity: Rc::new(RefCell::new(WeakEntity::new_invalid())),
         supports_multiline: true,
         placeholder: None,
+        highlights: Vec::new(),
         accepts_input: true,
         colors: EditableTextColors::default(),
         caret_blink_interval: None,
@@ -73,6 +74,9 @@ pub struct EditableTextElement {
     /// Assigns the text that should be displayed when storage of the element is empty.
     #[setters(generate, strip_option, into)]
     placeholder: Option<SharedString>,
+    /// Sorted, non-overlapping UTF-8 byte ranges in the editable text.
+    #[setters(generate)]
+    highlights: Vec<(Range<usize>, gpui::HighlightStyle)>,
     /// Configures whether the element is enabled and can accept input.
     #[setters(generate)]
     accepts_input: bool,
@@ -196,6 +200,7 @@ struct PrelayoutState {
     show_placeholder: bool,
     text: Option<SharedString>,
     placeholder_color: Hsla,
+    highlights: Vec<(Range<usize>, gpui::HighlightStyle)>,
     supports_multiline: bool,
     accepts_input: bool,
 }
@@ -322,6 +327,11 @@ impl Element for EditableTextElement {
                 storage_version: state.version(),
                 text,
                 placeholder_color: self.colors.placeholder,
+                highlights: if show_placeholder {
+                    Vec::new()
+                } else {
+                    std::mem::take(&mut self.highlights)
+                },
                 supports_multiline: self.supports_multiline,
                 accepts_input: self.accepts_input,
             };
@@ -659,15 +669,6 @@ impl PrelayoutState {
             // This is invoked sometime in the near future (before prepaint but not immediately),
             // so we avoid doing any pre-emptive work until the layout engine is ready.
             move |known_dimensions, available_space, window, cx| {
-                let runs = vec![gpui::TextRun {
-                    len: text.len(),
-                    font: text_style.font(),
-                    color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                }];
-
                 let wrap_width = if text_style.white_space == WhiteSpace::Normal {
                     known_dimensions.width.or(match available_space.width {
                         AvailableSpace::Definite(x) => Some(x),
@@ -703,13 +704,33 @@ impl PrelayoutState {
 
                 // The layout engine can measure at several widths in one frame.
                 // Reuse a size only if its document is still the one stored for paint.
-                let previous_layout = self.state.read(cx).layout_data.state;
+                let previous_layout = &self.state.read(cx).layout_data.state;
                 if let Some(size) = previous_layout.size
                     && truncate_width.is_none()
                     && self.storage_version == previous_layout.last_seen_storage_version
                     && previous_layout.options == options
+                    && previous_layout.highlights == self.highlights
                 {
                     return size;
+                }
+
+                let mut base = text_style.clone();
+                base.color = color;
+                let mut runs = Vec::with_capacity(self.highlights.len() * 2 + 1);
+                let mut offset = 0;
+                for (range, style) in &self.highlights {
+                    if range.start < offset || range.is_empty() || text.get(range.clone()).is_none()
+                    {
+                        continue;
+                    }
+                    if offset < range.start {
+                        runs.push(base.clone().to_run(range.start - offset));
+                    }
+                    runs.push(base.clone().highlight(*style).to_run(range.len()));
+                    offset = range.end;
+                }
+                if offset < text.len() || runs.is_empty() {
+                    runs.push(base.to_run(text.len() - offset));
                 }
 
                 let (shaped_text, shaped_runs) = if let Some(truncate_width) = truncate_width {
@@ -764,6 +785,7 @@ impl PrelayoutState {
                     state: EditableTextLayoutState {
                         size: Some(size),
                         last_seen_storage_version: self.storage_version,
+                        highlights: self.highlights.clone(),
                         options,
                     },
                     document,

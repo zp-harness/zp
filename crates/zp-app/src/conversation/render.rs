@@ -303,8 +303,9 @@ impl ConversationView {
                 text,
                 images,
                 files,
+                skills,
                 ..
-            }) => self.render_user(ix, text, *images, files, cx),
+            }) => self.render_user(ix, text, *images, files, skills, cx),
             Some(Row::Assistant { .. }) => self.render_assistant(ix, cx),
             Some(Row::Notice { kind, text, .. }) if kind == zp_session::COMPACTION_SUMMARY_TYPE => {
                 let colors = cx.theme().colors.clone();
@@ -786,6 +787,7 @@ impl ConversationView {
             .bg(colors.surface)
             .child(
                 text_area("message-editor")
+                    .highlights(self.prompt_highlights(edit.input.read(cx).as_str(), None, cx))
                     .state(edit.input.downgrade())
                     .caret_color(gpui::Hsla::from(colors.text))
                     .selection_color(gpui::Hsla::from(colors.accent).opacity(0.35))
@@ -837,10 +839,13 @@ impl ConversationView {
         text: &str,
         images: usize,
         files: &[String],
+        skills: &[String],
         cx: &App,
     ) -> AnyElement {
         let colors = &cx.theme().colors;
         self.text_selection.begin_document(row, 0);
+        let text = expand_tabs(text, TAB_WIDTH).into_owned();
+        let highlights = self.prompt_highlights(&text, Some(skills), cx);
         let bubble = div()
             .max_w(relative(0.85))
             .flex()
@@ -850,13 +855,16 @@ impl ConversationView {
             .py_2()
             .rounded(px(10.))
             .bg(colors.surface)
-            .child(SelectableText::new(
-                id("user-text", row),
-                (row, 0, 0),
-                expand_tabs(text, TAB_WIDTH).into_owned().into(),
-                self.text_selection.clone(),
-                "\n\n",
-            ))
+            .child(
+                SelectableText::new(
+                    id("user-text", row),
+                    (row, 0, 0),
+                    text.into(),
+                    self.text_selection.clone(),
+                    "\n\n",
+                )
+                .highlights(highlights),
+            )
             .when(!files.is_empty(), |this| {
                 this.child(
                     div()
@@ -2164,6 +2172,7 @@ impl ConversationView {
                 )
                 .child(
                     text_area("queued-message-editor")
+                        .highlights(self.prompt_highlights(edit.input.read(cx).as_str(), None, cx))
                         .state(edit.input.downgrade())
                         .placeholder("Edit queued message…")
                         .caret_color(gpui::Hsla::from(colors.text))
@@ -2217,6 +2226,7 @@ impl ConversationView {
                 }
                 preview.push_str(&attachments.split_whitespace().collect::<Vec<_>>().join(" "));
             }
+            let highlights = self.prompt_highlights(&preview, None, cx);
             row.flex()
                 .items_center()
                 .gap_2()
@@ -2226,7 +2236,7 @@ impl ConversationView {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(preview),
+                        .child(StyledText::new(preview).with_highlights(highlights)),
                 )
                 .child(
                     actions
@@ -2563,6 +2573,7 @@ impl ConversationView {
             })
             .child(
                 text_area("composer-input")
+                    .highlights(self.prompt_highlights(self.composer.read(cx).as_str(), None, cx))
                     .state(self.composer.downgrade())
                     .placeholder(if self.plan.is_closing() {
                         "Stopping planning…"

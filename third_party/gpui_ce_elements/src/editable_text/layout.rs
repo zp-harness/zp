@@ -1,9 +1,10 @@
 use crate::editable_text::compat::{ShapedText, TextLayoutOptions};
-use gpui::{Bounds, Pixels, Point, Size};
+use gpui::{Bounds, HighlightStyle, Pixels, Point, Size};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// Data used across successive layout requests to gauge whether layout must be recomputed.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub(super) struct EditableTextLayoutState {
     /// The last known size of the text, as generated during layout.
     pub size: Option<Size<Pixels>>,
@@ -11,6 +12,8 @@ pub(super) struct EditableTextLayoutState {
     pub last_seen_storage_version: u16,
     /// Direction and alignment inputs used for this layout.
     pub options: TextLayoutOptions,
+    /// Colors may change on a resource reload even when storage is unchanged.
+    pub highlights: Vec<(Range<usize>, HighlightStyle)>,
 }
 
 /// Internal state/result after the element has recomputed layout.

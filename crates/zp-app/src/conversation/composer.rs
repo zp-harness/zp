@@ -1,10 +1,12 @@
 //! The composer's extras: `/` commands, `$skill` and `@file` completions, image
 //! attachments (paste and drop), and compaction (manual and automatic).
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::theme::ActiveTheme;
 use gpui::{
     App, Bounds, ClipboardEntry, Context, EntityInputHandler as _, ExternalPaths, Window, px,
 };
@@ -13,7 +15,7 @@ use zp_core::attachments::{
     ImageAttachment, PathEntry, complete_path, image_mime, reference, reference_at,
 };
 use zp_core::permissions::PermissionMode;
-use zp_core::resources::skill_reference_at;
+use zp_core::resources::{skill_reference_at, skill_references};
 
 use super::{ConversationEvent, ConversationView};
 
@@ -471,6 +473,58 @@ impl ConversationView {
         }
         cx.notify();
         true
+    }
+
+    /// Only complete command names and resolvable skill references are special.
+    /// Sent messages use the skills actually loaded for that turn.
+    pub(crate) fn prompt_highlights(
+        &self,
+        text: &str,
+        sent_skills: Option<&[String]>,
+        cx: &App,
+    ) -> Vec<(Range<usize>, gpui::HighlightStyle)> {
+        let trimmed = text.trim_start();
+        if !trimmed.starts_with('/') && !text.contains('$') {
+            return Vec::new();
+        }
+        let style = gpui::HighlightStyle {
+            color: Some(cx.theme().colors.accent.into()),
+            ..Default::default()
+        };
+        let resources = self
+            .coding
+            .as_ref()
+            .filter(|_| sent_skills.is_none())
+            .map(|coding| coding.resources());
+        let mut highlights = Vec::new();
+        if sent_skills.is_none()
+            && let Some(command) = trimmed.split_whitespace().next()
+            && let Some(name) = command.strip_prefix('/')
+            && (BUILTIN_COMMANDS.iter().any(|cmd| cmd.name == name)
+                || resources
+                    .as_ref()
+                    .is_some_and(|r| match name.strip_prefix("skill:") {
+                        Some(skill) => r.skill(skill).is_some(),
+                        None => r.template(name).is_some(),
+                    }))
+        {
+            let start = text.len() - trimmed.len();
+            highlights.push((start..start + command.len(), style));
+        }
+        for (range, name) in skill_references(text) {
+            let loaded = match sent_skills {
+                Some(names) => names.iter().any(|n| n == name),
+                None => resources.as_ref().is_some_and(|r| r.skill(name).is_some()),
+            };
+            if loaded
+                && highlights
+                    .last()
+                    .is_none_or(|(previous, _)| previous.end <= range.start)
+            {
+                highlights.push((range, style));
+            }
+        }
+        highlights
     }
 
     /// Built-in commands, prompt templates and skills: (name, argument hint, description).

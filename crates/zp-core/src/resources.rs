@@ -284,7 +284,8 @@ fn skill_reference_end(c: char) -> bool {
         )
 }
 
-fn skill_references(input: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+/// Skill reference byte ranges and names, including partial names during completion.
+pub fn skill_references(input: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
     input.match_indices('$').filter_map(|(start, _)| {
         if input[..start].chars().next_back().is_some_and(|c| {
             !c.is_whitespace() && !matches!(c, '(' | '[' | ',' | '（' | '【' | '，' | '、')
@@ -301,6 +302,51 @@ fn skill_references(input: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
             });
         boundary.then_some((start..start + 1 + len, &rest[..len]))
     })
+}
+
+/// Recover a compact prompt from the leading blocks added by `Resources::expand`.
+/// Inline references keep their positions. A slash invocation has no remaining
+/// reference, so restore it as `$name` before the arguments.
+pub fn display_skill_prompt(mut text: &str) -> (Vec<String>, String) {
+    let mut names = Vec::new();
+    while let Some(header) = text.strip_prefix("<skill name=\"") {
+        let Some((name, location)) = header.split_once("\" location=\"") else {
+            break;
+        };
+        let Some((path, block)) = location.split_once("\">\nReferences are relative to ") else {
+            break;
+        };
+        if !valid_skill_name(name) || path.is_empty() || path.contains('\n') {
+            break;
+        }
+        let Some((_, rest)) = block.split_once("\n</skill>") else {
+            break;
+        };
+        text = match rest.strip_prefix("\n\n") {
+            Some(prompt) => prompt,
+            None if rest.is_empty() => "",
+            None => break,
+        };
+        names.push(name.to_owned());
+    }
+    if names.is_empty() {
+        return (names, text.to_owned());
+    }
+    let inline: BTreeSet<_> = skill_references(text).map(|(_, name)| name).collect();
+    let mut display = String::new();
+    for name in &names {
+        if !inline.contains(name.as_str()) {
+            display.push('$');
+            display.push_str(name);
+            display.push(' ');
+        }
+    }
+    if text.is_empty() {
+        display.pop();
+    } else {
+        display.push_str(text);
+    }
+    (names, display)
 }
 
 /// The range of a `$skill` reference at `caret` and the partial name before the caret.
@@ -809,6 +855,21 @@ mod tests {
         assert!(expanded.contains("<skill name=\"hidden\""));
         assert_eq!(expanded.matches("<skill name=\"pdf-tools\"").count(), 1);
         assert!(expanded.ends_with(input));
+        let (names, display) = display_skill_prompt(&expanded);
+        assert_eq!(names, ["pdf-tools", "hidden"]);
+        assert_eq!(display, input);
+        for (original, expected) in [
+            ("/skill:pdf-tools", "$pdf-tools"),
+            ("/skill:pdf-tools with $hidden", "$pdf-tools with $hidden"),
+            ("/skill:pdf-tools use $pdf-tools", "use $pdf-tools"),
+        ] {
+            assert_eq!(
+                display_skill_prompt(&untrusted.expand(original).unwrap()).1,
+                expected
+            );
+        }
+        let literal = "<skill name=\"pdf-tools\">\nexample\n</skill>";
+        assert_eq!(display_skill_prompt(literal).1, literal);
         assert_eq!(untrusted.expand("$deploy"), None);
         assert!(trusted.expand("$deploy").unwrap().contains("\nSteps\n"));
         assert!(

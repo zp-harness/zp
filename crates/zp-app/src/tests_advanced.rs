@@ -65,6 +65,33 @@ fn commands_templates_and_skills(cx: &mut TestAppContext) {
     let prompt = conversation.read_with(cx, |v, _| v.system_prompt());
     assert!(prompt.contains("<name>release</name>"));
 
+    conversation.read_with(cx, |view, cx| {
+        let highlighted = |text: &str| {
+            view.prompt_highlights(text, None, cx)
+                .into_iter()
+                .map(|(range, style)| {
+                    assert!(style.color.is_some());
+                    text[range].to_owned()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(highlighted("/plan 检查 $release。"), ["/plan", "$release"]);
+        assert_eq!(highlighted("/review api"), ["/review"]);
+        assert_eq!(highlighted("/skill:release now"), ["/skill:release"]);
+        for plain in [
+            "/re",
+            "/reviewed",
+            "/path/to/file",
+            "/ plan",
+            "x /plan",
+            "$rele",
+            "$release.md",
+            "$unknown",
+        ] {
+            assert!(highlighted(plain).is_empty(), "{plain}");
+        }
+    });
+
     // Typing `/re` offers commands and templates; Tab completes.
     set_draft(window, "/re", cx);
     let labels: Vec<String> = conversation.read_with(cx, |view, _| {
@@ -98,6 +125,22 @@ fn commands_templates_and_skills(cx: &mut TestAppContext) {
     assert!(text.starts_with("<skill name=\"release\""), "{text}");
     assert!(text.ends_with("Run the release checklist.\n</skill>\n\nnow"));
 
+    let check_bubble = |row: usize, expected: &str, cx: &mut TestAppContext| {
+        conversation.read_with(cx, |view, cx| {
+            let crate::conversation::transcript::Row::User { text, skills, .. } =
+                &view.transcript().rows()[row]
+            else {
+                panic!("expected a user message");
+            };
+            assert_eq!(text, expected);
+            let highlights = view.prompt_highlights(text, Some(skills), cx);
+            assert_eq!(highlights.len(), 1);
+            assert_eq!(&text[highlights[0].0.clone()], "$release");
+            assert!(highlights[0].1.color.is_some());
+        });
+    };
+    check_bubble(2, "$release now", cx);
+
     // A skill reference completes at the caret and leaves the rest of the draft intact.
     set_draft(window, "Use  on this build", cx);
     conversation.update(cx, |view, cx| {
@@ -123,6 +166,8 @@ fn commands_templates_and_skills(cx: &mut TestAppContext) {
     let text = text_of(&last_prompt(&faux));
     assert!(text.starts_with("<skill name=\"release\""), "{text}");
     assert!(text.ends_with("Run the release checklist.\n</skill>\n\nUse $release on this build"));
+
+    check_bubble(4, "Use $release on this build", cx);
 
     // Built-in commands run locally.
     let requests = faux.requests().len();

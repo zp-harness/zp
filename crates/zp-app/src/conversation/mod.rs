@@ -961,6 +961,7 @@ impl ConversationView {
         });
         if let Some(first) = first {
             let (_, typed) = zp_core::attachments::split_file_blocks(&first);
+            let (_, typed) = zp_core::resources::display_skill_prompt(typed);
             if !typed.trim().is_empty() {
                 return zp_tools::shorten(typed.trim(), 32);
             }

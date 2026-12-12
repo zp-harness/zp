@@ -62,6 +62,8 @@ pub enum Row {
         images: usize,
         /// Files attached with `@path`.
         files: Vec<String>,
+        /// Skills loaded when this message was sent, even if later removed.
+        skills: Vec<String>,
         sent_at: i64,
         ordinal: usize,
     },
@@ -356,9 +358,11 @@ impl Transcript {
                     .count();
                 let full = text_of(&user.content);
                 let (files, text) = zp_core::attachments::split_file_blocks(&full);
+                let (skills, text) = zp_core::resources::display_skill_prompt(text);
                 self.push(
                     Row::User {
-                        text: text.to_owned(),
+                        text,
+                        skills,
                         images,
                         files,
                         sent_at: user.timestamp,

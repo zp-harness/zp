@@ -43,7 +43,9 @@ fn summary(entry: &SessionEntry) -> Option<(NodeKind, String)> {
                 .iter()
                 .filter_map(UserContent::as_text)
                 .collect();
-            Some((NodeKind::User, first_line(&text)))
+            let (_, prompt) = zp_core::attachments::split_file_blocks(&text);
+            let (_, display) = zp_core::resources::display_skill_prompt(prompt);
+            Some((NodeKind::User, first_line(&display)))
         }
         AgentMessage::Llm(Message::Assistant(assistant)) => {
             let text = assistant.text();
