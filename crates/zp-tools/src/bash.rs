@@ -27,6 +27,7 @@ const DRAIN_GRACE: Duration = Duration::from_millis(100);
 #[derive(Clone, Debug)]
 pub struct BashTool {
     cwd: PathBuf,
+    description: String,
     shell: Shell,
 }
 
@@ -39,6 +40,12 @@ impl BashTool {
     /// A bash tool using `shell`.
     pub fn with_shell(cwd: impl Into<PathBuf>, shell: Shell) -> Self {
         Self {
+            description: format!(
+                "Execute a command using {} in the current working directory. Returns stdout and stderr. \
+                 Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, \
+                 full output is saved to a temp file. Optionally provide a timeout in seconds.",
+                shell.name()
+            ),
             cwd: cwd.into(),
             shell,
         }
@@ -79,13 +86,11 @@ impl AgentTool for BashTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a bash command in the current working directory. Returns stdout and stderr. \
-         Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, \
-         full output is saved to a temp file. Optionally provide a timeout in seconds."
+        &self.description
     }
 
     fn prompt_snippet(&self) -> Option<&str> {
-        Some("Execute bash commands (build, test, git, etc.)")
+        Some("Execute shell commands (build, test, git, etc.)")
     }
 
     fn parameters(&self) -> Value {
@@ -114,7 +119,7 @@ impl AgentTool for BashTool {
             };
             if !self.cwd.is_dir() {
                 bail!(
-                    "Working directory does not exist: {}\nCannot execute bash commands.",
+                    "Working directory does not exist: {}\nCannot execute shell commands.",
                     self.cwd.display()
                 );
             }
@@ -131,7 +136,7 @@ impl AgentTool for BashTool {
                 .env("GIT_TERMINAL_PROMPT", "0")
                 .kill_on_drop(true);
             #[cfg(unix)]
-            cmd.process_group(0);
+            cmd.env("SHELL", &self.shell.program).process_group(0);
             #[cfg(windows)]
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
             let mut child = cmd

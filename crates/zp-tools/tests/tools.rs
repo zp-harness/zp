@@ -358,6 +358,45 @@ async fn parallel_edits_to_one_file_do_not_lose_updates() {
 
 // ----- bash ------------------------------------------------------------------------------
 
+#[cfg(unix)]
+#[tokio::test]
+async fn command_tools_use_the_selected_shell() {
+    // Run each case in a fresh process so other tests never see a changed SHELL.
+    const CASE: &str = "ZP_TEST_COMMAND_SHELL";
+    let Ok(expected) = std::env::var(CASE) else {
+        for shell in ["/bin/sh", "/bin/zsh"] {
+            if !Path::new(shell).is_file() {
+                continue;
+            }
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "command_tools_use_the_selected_shell"])
+                .env(CASE, shell)
+                .env("SHELL", shell)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{shell}");
+        }
+        return;
+    };
+    assert_eq!(zp_tools::Shell::detect().program, Path::new(&expected));
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["bash", "exec_command"] {
+        let command = tool(name, dir.path());
+        let probe = if expected == "/bin/zsh" {
+            r#"test -n "$ZSH_VERSION" && print -r -- "$0""#
+        } else {
+            r#"printf '%s' "$0""#
+        };
+        let result = run(&*command, json!({"command": probe})).await.unwrap();
+        assert!(!result.is_error, "{name}: {}", text(&result));
+        assert!(
+            text(&result).contains(&expected),
+            "{name}: {}",
+            text(&result)
+        );
+    }
+}
+
 #[tokio::test]
 async fn bash_output_exit_codes_and_cwd() {
     let dir = tempfile::tempdir().unwrap();

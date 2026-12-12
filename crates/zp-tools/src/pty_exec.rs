@@ -263,6 +263,11 @@ impl PtySessionPool {
         args.push(command.to_owned());
         let tty_shell = tty::Shell::new(shell.program.to_string_lossy().into_owned(), args);
         let env = HashMap::from([
+            #[cfg(unix)]
+            (
+                "SHELL".to_owned(),
+                shell.program.to_string_lossy().into_owned(),
+            ),
             ("TERM".to_owned(), "xterm-256color".to_owned()),
             ("PAGER".to_owned(), "cat".to_owned()),
             ("GIT_PAGER".to_owned(), "cat".to_owned()),
@@ -609,6 +614,7 @@ fn run_pty_worker(
 #[derive(Clone, Debug)]
 pub struct ExecCommandTool {
     cwd: PathBuf,
+    description: String,
     shell: Shell,
     pool: PtySessionPool,
 }
@@ -622,6 +628,13 @@ impl ExecCommandTool {
     /// Creates an `exec_command` tool using `shell` and `pool`.
     pub fn with_shell(cwd: impl Into<PathBuf>, shell: Shell, pool: PtySessionPool) -> Self {
         Self {
+            description: format!(
+                "Execute a command using {} in an interactive PTY. Waits up to yield_time_ms (default 10000ms) \
+                 for output or exit. If the command finishes in time, returns its exit code and output \
+                 (head+tail truncated). If still running, keeps the PTY alive and returns a session_id for \
+                 follow-up calls with write_stdin.",
+                shell.name()
+            ),
             cwd: cwd.into(),
             shell,
             pool,
@@ -839,10 +852,7 @@ impl AgentTool for ExecCommandTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a shell command in an interactive PTY. Waits up to yield_time_ms (default 10000ms) \
-         for output or exit. If the command finishes in time, returns its exit code and output \
-         (head+tail truncated). If still running, keeps the PTY alive and returns a session_id for \
-         follow-up calls with write_stdin."
+        &self.description
     }
 
     fn prompt_snippet(&self) -> Option<&str> {

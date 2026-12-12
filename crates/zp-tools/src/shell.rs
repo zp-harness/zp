@@ -1,6 +1,6 @@
 //! Locating a shell and stopping process trees.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// How to run a command string.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,28 +12,38 @@ pub struct Shell {
 }
 
 impl Shell {
-    /// Bash where available (Git Bash on Windows), else `sh` / `cmd.exe`.
+    /// Follow the integrated terminal: prefer SHELL, then the account's login shell.
+    #[cfg(unix)]
     pub fn detect() -> Self {
-        if let Some(bash) = find_bash() {
-            return Self {
-                program: bash,
-                args: vec!["-c".into()],
-            };
-        }
-        if cfg!(windows) {
-            Self {
-                program: PathBuf::from("cmd.exe"),
-                args: vec!["/C".into()],
-            }
-        } else {
-            Self {
-                program: PathBuf::from("/bin/sh"),
-                args: vec!["-c".into()],
-            }
+        use nix::unistd::{Uid, User};
+        let program = unix_shell(std::env::var_os("SHELL").map(PathBuf::from), || {
+            User::from_uid(Uid::current())
+                .ok()
+                .flatten()
+                .map(|user| user.shell)
+        });
+        Self {
+            program,
+            args: vec!["-c".into()],
         }
     }
 
-    /// A display name (`bash`, `sh`, `cmd`).
+    /// Git Bash where available, otherwise the Windows command interpreter.
+    #[cfg(windows)]
+    pub fn detect() -> Self {
+        match find_bash() {
+            Some(program) => Self {
+                program,
+                args: vec!["-c".into()],
+            },
+            None => Self {
+                program: PathBuf::from("cmd.exe"),
+                args: vec!["/C".into()],
+            },
+        }
+    }
+
+    /// A display name (`zsh`, `bash`, `sh`, `cmd`).
     pub fn name(&self) -> String {
         self.program
             .file_stem()
@@ -42,31 +52,30 @@ impl Shell {
     }
 }
 
-fn find_bash() -> Option<PathBuf> {
-    if cfg!(windows) {
-        let mut candidates = Vec::new();
-        for var in ["ProgramFiles", "ProgramFiles(x86)"] {
-            if let Some(dir) = std::env::var_os(var) {
-                candidates.push(Path::new(&dir).join("Git").join("bin").join("bash.exe"));
-            }
-        }
-        candidates
-            .into_iter()
-            .find(|path| path.is_file())
-            .or_else(|| find_on_path("bash.exe"))
-    } else {
-        ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash"]
-            .iter()
-            .map(PathBuf::from)
-            .find(|path| path.is_file())
-            .or_else(|| find_on_path("bash"))
-    }
+#[cfg(unix)]
+fn unix_shell(env: Option<PathBuf>, login: impl FnOnce() -> Option<PathBuf>) -> PathBuf {
+    use nix::unistd::{AccessFlags, access};
+    // Never resolve the interpreter relative to the project being opened.
+    let usable = |path: &PathBuf| {
+        path.is_absolute() && path.is_file() && access(path.as_path(), AccessFlags::X_OK).is_ok()
+    };
+    env.filter(usable)
+        .or_else(|| login().filter(usable))
+        .unwrap_or_else(|| PathBuf::from("/bin/sh"))
 }
 
-fn find_on_path(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(name))
+#[cfg(windows)]
+fn find_bash() -> Option<PathBuf> {
+    ["ProgramFiles", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(|dir| PathBuf::from(dir).join("Git").join("bin").join("bash.exe"))
         .find(|path| path.is_file())
+        .or_else(|| {
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .map(|dir| dir.join("bash.exe"))
+                .find(|path| path.is_file())
+        })
 }
 
 /// Kills `pid` and its descendants. On Unix the command runs in its own process group,
@@ -87,5 +96,35 @@ pub fn kill_tree(pid: u32) {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_only_executable_absolute_shells() {
+        let sh = PathBuf::from("/bin/sh");
+        assert_eq!(
+            unix_shell(Some(sh.clone()), || panic!("unexpected lookup")),
+            sh
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-executable");
+        std::fs::write(&file, "exit 0").unwrap();
+        let login = dir.path().join("login-shell");
+        std::os::unix::fs::symlink(&sh, &login).unwrap();
+        for candidate in [
+            None,
+            Some("bash".into()),
+            Some(dir.path().into()),
+            Some(file.clone()),
+            Some(dir.path().join("missing")),
+        ] {
+            assert_eq!(unix_shell(candidate, || Some(login.clone())), login);
+        }
+        assert_eq!(unix_shell(None, || Some(file)), sh);
+        assert_eq!(unix_shell(None, || None), sh);
     }
 }
