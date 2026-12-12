@@ -352,12 +352,7 @@ impl ConversationView {
                             .text_size(px(12.))
                             .text_color(colors.text_muted)
                             .hover(|s| s.bg(colors.surface_hover))
-                            .child(disclosure_icon(
-                                openness.value,
-                                colors.text_muted,
-                                (&ui_font(), px(12.)),
-                                cx,
-                            ))
+                            .child(disclosure_icon(openness.value, colors.text_muted))
                             .child("Earlier messages were summarized to save context")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_tool(&toggle_key, ix, expanded, cx)
@@ -542,8 +537,6 @@ impl ConversationView {
                     .child(disclosure_icon(
                         if expanded { 1. } else { 0. },
                         colors.text_muted,
-                        (&ui_font(), px(11.)),
-                        cx,
                     ))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1043,12 +1036,7 @@ impl ConversationView {
                     .text_color(colors.text_muted)
                     .italic()
                     .cursor_pointer()
-                    .child(disclosure_icon(
-                        openness.value,
-                        colors.text_muted,
-                        (&ui_font(), cx.theme().metrics.font_size),
-                        cx,
-                    ))
+                    .child(disclosure_icon(openness.value, colors.text_muted))
                     .child(if live { "Thinking…" } else { "Thinking" })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_thinking_block(row, block, expanded, cx)
@@ -1251,12 +1239,7 @@ impl ConversationView {
             .text_size(name_size)
             .cursor_pointer()
             .hover(|s| s.bg(colors.surface_hover))
-            .child(disclosure_icon(
-                openness.value,
-                colors.text_muted,
-                name_text,
-                cx,
-            ))
+            .child(disclosure_icon(openness.value, colors.text_muted))
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)

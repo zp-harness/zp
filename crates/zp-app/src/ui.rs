@@ -357,21 +357,11 @@ pub fn baseline_shift(cx: &App, reference: (&Font, Pixels), text: (&Font, Pixels
     baseline_below_middle(cx, reference.0, reference.1) - baseline_below_middle(cx, text.0, text.1)
 }
 
-/// Vertical offset (for `.relative().top(…)`) that centers an icon on the x-height of
-/// `text` when both are items of the same `items_center` flex row.
-pub fn icon_shift(cx: &App, text: (&Font, Pixels)) -> Pixels {
-    let text_system = cx.text_system();
-    let id = text_system.resolve_font(text.0);
-    baseline_below_middle(cx, text.0, text.1) - text_system.x_height(id, text.1) / 2.
-}
-
-/// A disclosure chevron (right when collapsed, down when expanded), lined up with `text`
-/// in an `items_center` row. An icon instead of ▸/▾: those glyphs come from a fallback
-/// font whose metrics differ per platform, which made them sit visibly off-center.
+/// The row centers the chevron on its rotation axis in both states.
 ///
 /// `openness` runs from 0 (closed, pointing right) to 1 (open, pointing down): in between,
 /// while the block opens or closes, the chevron is turned that far.
-pub fn disclosure_icon(openness: f32, color: Rgba, text: (&Font, Pixels), cx: &App) -> Svg {
+pub fn disclosure_icon(openness: f32, color: Rgba) -> Svg {
     svg()
         .data(ICON_DISCLOSURE)
         .with_transformation(Transformation::rotate(radians(
@@ -379,8 +369,6 @@ pub fn disclosure_icon(openness: f32, color: Rgba, text: (&Font, Pixels), cx: &A
         )))
         .size(px(12.))
         .flex_shrink_0()
-        .relative()
-        .top(icon_shift(cx, text))
         .text_color(color)
 }
 

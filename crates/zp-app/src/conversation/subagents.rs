@@ -26,7 +26,7 @@ use crate::diff_view::{DiffColors, Gutters, render_unified_row};
 use crate::markdown::{IdGen, MarkdownStyle, render_markdown};
 use crate::store::AppSettings;
 use crate::theme::ActiveTheme;
-use crate::ui::{TAB_WIDTH, TERMINAL_TAB_WIDTH, disclosure_icon, expand_tabs, ui_font};
+use crate::ui::{TAB_WIDTH, TERMINAL_TAB_WIDTH, disclosure_icon, expand_tabs};
 
 /// Width of the side panel with subagent runs.
 pub(super) const PANEL_WIDTH: f32 = 460.0;
@@ -889,12 +889,7 @@ impl ConversationView {
                     .text_color(colors.text_muted)
                     .italic()
                     .cursor_pointer()
-                    .child(disclosure_icon(
-                        openness.value,
-                        colors.text_muted,
-                        (&ui_font(), px(12.)),
-                        cx,
-                    ))
+                    .child(disclosure_icon(openness.value, colors.text_muted))
                     .child(if live { "Thinking…" } else { "Thinking" })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.run_expanded.insert(key.clone(), !expanded);
@@ -1005,12 +1000,7 @@ impl ConversationView {
                     .text_size(px(12.))
                     .cursor_pointer()
                     .hover(|s| s.bg(colors.surface_hover))
-                    .child(disclosure_icon(
-                        openness.value,
-                        colors.text_muted,
-                        (&ui_font(), px(12.)),
-                        cx,
-                    ))
+                    .child(disclosure_icon(openness.value, colors.text_muted))
                     .child(
                         div()
                             .flex_shrink_0()

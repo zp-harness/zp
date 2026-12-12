@@ -16,7 +16,7 @@ use super::{COMPOSER_CARD_RADIUS, ConversationEvent, ConversationView};
 use crate::approvals::PendingQuestions;
 use crate::store::AppStore;
 use crate::theme::ActiveTheme;
-use crate::ui::{TAB_WIDTH, disclosure_icon, expand_tabs, ui_font};
+use crate::ui::{TAB_WIDTH, disclosure_icon, expand_tabs};
 
 const ICON_CLOSE: &[u8] = include_bytes!("../../../../assets/icons/x.svg");
 
@@ -452,12 +452,7 @@ impl ConversationView {
             .items_center()
             .gap_2()
             .cursor_pointer()
-            .child(disclosure_icon(
-                openness.value,
-                colors.text_muted,
-                (&ui_font(), px(12.)),
-                cx,
-            ))
+            .child(disclosure_icon(openness.value, colors.text_muted))
             .child(
                 div()
                     .flex_shrink_0()
