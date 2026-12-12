@@ -18,7 +18,7 @@ use gpui::{
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, text_area, text_input};
 use zp_ai::{CacheRetention, ThinkingLevel};
-use zp_core::permissions::{PermissionMode, ReviewBackend};
+use zp_core::permissions::{NetworkAccess, PermissionMode, ReviewBackend};
 use zp_core::settings::{BlockDisplay, PanelSide, ThemeChoice, TranscriptSettings};
 
 use crate::review_model_picker::{ReviewModelEvent, ReviewModelPicker};
@@ -361,6 +361,11 @@ impl SettingsWindow {
     }
 
     // ----- Permissions -----------------------------------------------------------------
+
+    pub(crate) fn set_network_access(&mut self, access: NetworkAccess, cx: &mut Context<Self>) {
+        let result = AppSettings::update(cx, |s| s.permissions.network_access = Some(access));
+        self.report(result, cx);
+    }
 
     pub fn set_permission_mode(
         &mut self,
@@ -789,6 +794,10 @@ impl SettingsWindow {
     }
 
     fn render_permissions(&self, cx: &mut Context<Self>) -> AnyElement {
+        let network = AppSettings::get(cx)
+            .permissions
+            .network_access
+            .unwrap_or_default();
         let current = AppSettings::get(cx).permissions.mode.unwrap_or_default();
         let backend = AppSettings::get(cx)
             .permissions
@@ -815,6 +824,21 @@ impl SettingsWindow {
                 radio(("permission-mode", index), mode.label(), mode.description(), mode == current, cx)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_permission_mode(mode, window, cx)))
             }))
+            .child(section(
+                "Network sandbox",
+                if zp_tools::sandbox::SUPPORTED {
+                    "Applies to new agent commands, ! commands and delegated processes. Model connections, MCP servers and the interactive terminal are separate."
+                } else {
+                    "No OS sandbox on this platform. Blocking network access prevents command launches."
+                },
+                cx,
+            ))
+            .child(div().flex().child(segmented(
+                "network-access",
+                [("Allow network".to_owned(), network == NetworkAccess::Allow), ("Block network".to_owned(), network == NetworkAccess::Block)].into_iter(),
+                cx,
+                |this, index, cx| this.set_network_access(if index == 0 { NetworkAccess::Allow } else { NetworkAccess::Block }, cx),
+            )))
             .child(section(
                 "Review model",
                 "Model used to review tool calls.",

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde_json::json;
 use zp_agent::CustomMessage;
 
-use crate::permissions::PermissionMode;
+use crate::permissions::{NetworkAccess, PermissionMode};
 use crate::plan;
 use crate::system_prompt::{
     ContextFile, format_project_context, format_scratch_directory, normalize_path,
@@ -25,6 +25,8 @@ pub struct DynamicContext {
     pub cwd: PathBuf,
     /// Active permission mode, when a permission gate is attached.
     pub permission_mode: Option<PermissionMode>,
+    /// User-selected network access for new commands.
+    pub network_access: NetworkAccess,
     /// Session-private temporary directory advertised to the model, if any.
     pub scratch_directory: Option<PathBuf>,
     /// Whether the project is trusted to supply repository instructions.
@@ -37,12 +39,34 @@ pub struct DynamicContext {
     pub plan_mode: bool,
 }
 
+pub(crate) fn permission_context(mode: Option<PermissionMode>, network: NetworkAccess) -> String {
+    let Some(mode) = mode else {
+        return "No permission gate is configured.".to_owned();
+    };
+    let access = match network {
+        NetworkAccess::Allow => "Network access is allowed for commands.",
+        NetworkAccess::Block => {
+            "Network access is blocked for commands, including approved exceptions."
+        }
+    };
+    let mut text = format!(
+        "Permission mode {}. {} {access}",
+        mode.cli_name(),
+        mode.description()
+    );
+    if mode != PermissionMode::FullAuto && zp_tools::sandbox::SUPPORTED {
+        text.push_str(" Keep writes inside the workspace or permitted scratch directories. For a necessary filesystem exception, use bash with sandbox_permissions=require_escalated and a justification. Never replay a partially completed command blindly.");
+    }
+    text
+}
+
 impl DynamicContext {
     /// Whether any model-relevant field differs between `self` and `next`.
     pub fn has_changes(&self, next: &Self) -> bool {
         self.cwd != next.cwd
             || self.scratch_directory != next.scratch_directory
             || self.permission_mode != next.permission_mode
+            || self.network_access != next.network_access
             || self.trusted != next.trusted
             || self.context_files != next.context_files
             || self.skills_prompt.trim() != next.skills_prompt.trim()
@@ -77,17 +101,13 @@ impl DynamicContext {
             changed.push("environment");
         }
 
-        if self.permission_mode != next.permission_mode {
-            let body = match next.permission_mode {
-                Some(mode) => format!(
-                    "Permission mode: {} ({}) — {}",
-                    mode.cli_name(),
-                    mode.label(),
-                    mode.description()
-                ),
-                None => "Permission mode: unrestricted (no permission gate).".to_owned(),
-            };
-            sections.push(("permissions_update", body));
+        if self.permission_mode != next.permission_mode
+            || self.network_access != next.network_access
+        {
+            sections.push((
+                "permissions_update",
+                permission_context(next.permission_mode, next.network_access),
+            ));
             changed.push("permissions");
         }
 
@@ -235,6 +255,7 @@ mod tests {
         DynamicContext {
             cwd: PathBuf::from("/work/app"),
             permission_mode: Some(PermissionMode::Ask),
+            network_access: NetworkAccess::Allow,
             scratch_directory: Some(PathBuf::from("/tmp/zp-session-1")),
             trusted: false,
             context_files: Vec::new(),
@@ -312,6 +333,17 @@ mod tests {
             Some(json!({ "changed": ["projectContext"] }))
         );
         assert!(message_text(&revoked).contains("Project trust disabled"));
+    }
+
+    #[test]
+    fn network_changes_update_permissions_without_rewriting_the_prefix() {
+        let base = base_context();
+        let mut next = base.clone();
+        next.network_access = NetworkAccess::Block;
+        assert!(base.has_changes(&next));
+        let msg = base.diff_message(&next).unwrap();
+        assert_eq!(msg.details, Some(json!({"changed":["permissions"]})));
+        assert!(message_text(&msg).contains("Network access is blocked"));
     }
 
     #[test]

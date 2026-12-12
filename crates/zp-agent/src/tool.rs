@@ -148,6 +148,15 @@ pub struct ToolRun {
     pub thinking_level: zp_ai::ThinkingLevel,
 }
 
+/// Process restrictions supplied by the host, never decoded from tool arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandSandbox {
+    /// None permits writes everywhere, an empty list is read-only.
+    pub writable_roots: Option<Vec<std::path::PathBuf>>,
+    pub protected: Vec<std::path::PathBuf>,
+    pub network: bool,
+}
+
 /// Per-call context handed to [`AgentTool::execute`].
 #[derive(Clone)]
 pub struct ToolContext {
@@ -157,6 +166,7 @@ pub struct ToolContext {
     pub cancel: CancellationToken,
     /// The parent run for calls executed by an agent.
     pub run: Option<Arc<ToolRun>>,
+    pub sandbox: Option<CommandSandbox>,
     updates: Arc<UpdateSink>,
 }
 
@@ -185,6 +195,7 @@ impl ToolContext {
             tool_call_id,
             cancel,
             run,
+            sandbox: None,
             updates: Arc::new(UpdateSink {
                 open: AtomicBool::new(true),
                 emit: Box::new(emit),

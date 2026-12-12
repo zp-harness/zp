@@ -826,7 +826,12 @@ impl ConversationView {
             return;
         }
         let cancel = tokio_util::sync::CancellationToken::new();
-        let context = ToolContext::detached("composer", cancel.clone());
+        let mut context = ToolContext::detached("composer", cancel.clone());
+        context.sandbox = self
+            .coding
+            .as_ref()
+            .and_then(|session| session.permissions())
+            .map(|gate| gate.local_sandbox());
         self.local_shell = Some(LocalShell {
             command: command.clone(),
             cancel,

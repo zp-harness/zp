@@ -521,6 +521,7 @@ fn message_usage(usage: &Value) -> Usage {
 pub(crate) struct AgyTask<'a> {
     /// The project directory agy runs in.
     pub cwd: &'a Path,
+    pub sandbox: Option<zp_agent::CommandSandbox>,
     pub model: &'a str,
     pub prompt: &'a str,
     /// Run with the configured write access.
@@ -537,6 +538,7 @@ pub(crate) async fn run(
 ) -> AgyOutcome {
     let AgyTask {
         cwd,
+        mut sandbox,
         model,
         prompt,
         writes,
@@ -547,8 +549,25 @@ pub(crate) async fn run(
         message: AgentMessage::user(prompt),
     });
     parser.messages.push(AgentMessage::user(prompt));
-    let child = tokio::process::Command::new(&config.command)
-        .args(config.args(prompt, model, writes))
+    if !writes
+        && zp_tools::sandbox::SUPPORTED
+        && let Some(policy) = &mut sandbox
+    {
+        policy.writable_roots = Some(Vec::new());
+    }
+    let command = zp_tools::Shell {
+        program: config.command.clone().into(),
+        args: config.args(prompt, model, writes),
+    };
+    let command = match zp_tools::sandbox::launch(&command, sandbox.as_ref()) {
+        Ok(command) => command,
+        Err(error) => {
+            parser.stop(AgyEnd::Failed(format!("Could not sandbox agy: {error:#}")));
+            return parser.finish();
+        }
+    };
+    let child = tokio::process::Command::new(command.program)
+        .args(command.args)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

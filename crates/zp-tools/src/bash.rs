@@ -98,6 +98,11 @@ impl AgentTool for BashTool {
             "type": "object",
             "properties": {
                 "command": {"type": "string", "description": "Shell command to execute"},
+                "sandbox_permissions": {
+                    "type": "string", "enum": ["use_default", "require_escalated"],
+                    "description": "Default commands are sandboxed. Request require_escalated only if filesystem access outside writable roots is necessary. This requires one-time approval and does not override network settings."
+                },
+                "justification": {"type": "string", "description": "Explain why this command needs a filesystem exception."},
                 "timeout": {"type": "number", "description": "Timeout in seconds (optional, no default timeout)"}
             },
             "required": ["command"]
@@ -124,8 +129,9 @@ impl AgentTool for BashTool {
                 );
             }
 
-            let mut cmd = tokio::process::Command::new(&self.shell.program);
-            cmd.args(&self.shell.args)
+            let launch = crate::sandbox::launch(&self.shell, ctx.sandbox.as_ref())?;
+            let mut cmd = tokio::process::Command::new(&launch.program);
+            cmd.args(&launch.args)
                 .arg(command)
                 .current_dir(&self.cwd)
                 .stdin(Stdio::null())

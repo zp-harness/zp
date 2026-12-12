@@ -21,6 +21,15 @@ use tokio_util::sync::CancellationToken;
 use zp_agent::{AgentMessage, ToolCallDecision};
 use zp_ai::{Message, Model, Models, UserContent};
 
+/// Network policy for tool processes, independent of approval mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NetworkAccess {
+    #[default]
+    Allow,
+    Block,
+}
+
 /// How much the agent may do without asking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,17 +58,33 @@ impl PermissionMode {
     }
 
     pub fn description(self) -> &'static str {
+        if !zp_tools::sandbox::SUPPORTED {
+            return match self {
+                Self::Ask => {
+                    "Ask before edits and non-routine commands. No OS filesystem sandbox on this platform."
+                }
+                Self::AutoEdit => {
+                    "Approve edits and routine commands automatically. No OS filesystem sandbox on this platform."
+                }
+                Self::AutoReview => {
+                    "Review other commands using a model. No OS filesystem sandbox on this platform."
+                }
+                Self::FullAuto => "Run everything without approval or filesystem restrictions.",
+            };
+        }
         match self {
             Self::Ask => {
-                "Approve commands and file changes. Read-only commands, echo output and verified session scratch cleanup run automatically"
+                "Read-only checks run automatically. Approve edits and other commands in the workspace sandbox."
             }
             Self::AutoEdit => {
-                "Auto-approve file changes, echo writes in the project, Python scripts and routine local Git operations"
+                "Run workspace edits and commands in the sandbox. Ask before dangerous actions, protected edits or sandbox exceptions."
             }
             Self::AutoReview => {
-                "Like auto-approve edits; a review model checks other commands; destructive ones need you"
+                "Run sandboxed work automatically. A reviewer checks protected edits and exceptions. Dangerous actions and unresolved reviews need you."
             }
-            Self::FullAuto => "Everything runs without asking",
+            Self::FullAuto => {
+                "No approval or filesystem restrictions. The network setting still applies."
+            }
         }
     }
 
@@ -112,6 +137,8 @@ pub enum AskReason {
     Mode(PermissionMode),
     /// It accesses files outside the project.
     OutsideProject(Vec<PathBuf>),
+    /// A single exception to the filesystem sandbox, never a persistent grant.
+    Sandbox(String),
     /// A destructive or high-risk command.
     Dangerous(String),
     /// The shell classifier could not determine what would run.
@@ -134,6 +161,7 @@ impl AskReason {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            Self::Sandbox(reason) => reason.clone(),
             Self::Dangerous(why) => format!("Potentially destructive: {why}"),
             Self::UnverifiedShell => "Shell command could not be verified".to_owned(),
             Self::Review(why) => format!("Review model: {why}"),
@@ -237,6 +265,7 @@ impl Drop for Reviewing<'_> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PermissionPolicy {
     pub mode: PermissionMode,
+    pub network_access: NetworkAccess,
     /// The project directory (canonical).
     pub root: PathBuf,
     /// Directories outside the project the tools may use without asking.
@@ -302,12 +331,20 @@ pub enum Evaluation {
     Allow,
     /// Ask the review model (auto-review mode); `grants` apply if it escalates.
     Review {
+        reasons: Vec<AskReason>,
         grants: Vec<SessionGrant>,
     },
     Ask {
         reasons: Vec<AskReason>,
         grants: Vec<SessionGrant>,
     },
+}
+
+/// Metadata that can change the behavior of subsequent runs.
+const PROTECTED: [&str; 5] = [".zp", ".agents", ".codex", ".git/config", ".git/hooks"];
+
+fn escalated(tool: &str, args: &Value) -> bool {
+    tool == "bash" && args["sandbox_permissions"] == "require_escalated"
 }
 
 /// The canonical form of `path`: symlinks of its longest existing ancestor resolved.
@@ -405,10 +442,45 @@ impl PermissionPolicy {
         let kind = ToolKind::of(tool);
         let mut reasons = Vec::new();
         let mut offer = Vec::new();
-        let mut review = false;
-
+        // Only relax command checks when the launcher can enforce the policy.
+        let sandboxed_edits = zp_tools::sandbox::SUPPORTED
+            && matches!(
+                self.mode,
+                PermissionMode::AutoEdit | PermissionMode::AutoReview
+            );
+        if self.mode != PermissionMode::FullAuto && escalated(tool, args) {
+            if let Some(danger) = shell::danger(args["command"].as_str().unwrap_or_default()) {
+                reasons.push(AskReason::Dangerous(danger));
+            }
+            let why = args["justification"].as_str().unwrap_or_default().trim();
+            reasons.push(AskReason::Sandbox(format!(
+                "This command could write anywhere your account can. Network settings still apply. Requested reason: {why}"
+            )));
+            return self.approval(reasons, Vec::new());
+        }
         if self.mode != PermissionMode::FullAuto {
-            let outside: Vec<PathBuf> = tool_paths(tool, args, &self.root)
+            let paths = tool_paths(tool, args, &self.root);
+            if kind == ToolKind::Edit
+                && paths.iter().any(|path| {
+                    std::iter::once(&self.root)
+                        .chain(&self.additional_directories)
+                        .chain(&self.temp_directories)
+                        .chain(&grants.directories)
+                        .any(|root| {
+                            PROTECTED
+                                .iter()
+                                .any(|name| path.starts_with(root.join(name)))
+                        })
+                })
+            {
+                return self.approval(
+                    vec![AskReason::Sandbox(
+                        "Change protected project configuration?".into(),
+                    )],
+                    Vec::new(),
+                );
+            }
+            let outside: Vec<PathBuf> = paths
                 .into_iter()
                 .filter(|path| !self.in_scope(path, grants))
                 .filter(|path| {
@@ -446,15 +518,17 @@ impl PermissionPolicy {
                 if tool == "write_stdin" {
                     let kill = args["kill"].as_bool().unwrap_or(false);
                     let chars = args["chars"].as_str().unwrap_or_default();
-                    if self.mode != PermissionMode::FullAuto
-                        && !kill
-                        && !chars.is_empty()
-                        && !grants.tools.contains(tool)
-                    {
-                        offer.push(SessionGrant::Tool(tool.to_owned()));
-                        match self.mode {
-                            PermissionMode::AutoReview => review = true,
-                            _ => reasons.push(AskReason::Mode(self.mode)),
+                    if self.mode != PermissionMode::FullAuto && !kill && !chars.is_empty() {
+                        if sandboxed_edits {
+                            if let Some(reason) = shell::danger(chars) {
+                                return Evaluation::Ask {
+                                    reasons: vec![AskReason::Dangerous(reason)],
+                                    grants: Vec::new(),
+                                };
+                            }
+                        } else if !grants.tools.contains(tool) {
+                            offer.push(SessionGrant::Tool(tool.to_owned()));
+                            reasons.push(AskReason::Mode(self.mode));
                         }
                     }
                 } else {
@@ -493,6 +567,9 @@ impl PermissionPolicy {
                                     grants: Vec::new(),
                                 };
                             }
+                            shell::CommandAssessment::Unverified
+                            | shell::CommandAssessment::NeedsApproval(_)
+                                if sandboxed_edits => {}
                             shell::CommandAssessment::Unverified => {
                                 reasons.push(AskReason::UnverifiedShell);
                                 return Evaluation::Ask {
@@ -502,10 +579,7 @@ impl PermissionPolicy {
                             }
                             shell::CommandAssessment::NeedsApproval(prefixes) => {
                                 offer.extend(prefixes.into_iter().map(SessionGrant::Command));
-                                match self.mode {
-                                    PermissionMode::AutoReview => review = true,
-                                    _ => reasons.push(AskReason::Mode(self.mode)),
-                                }
+                                reasons.push(AskReason::Mode(self.mode));
                             }
                         }
                     }
@@ -514,23 +588,32 @@ impl PermissionPolicy {
             ToolKind::Other => {
                 if self.mode != PermissionMode::FullAuto && !grants.tools.contains(tool) {
                     offer.push(SessionGrant::Tool(tool.to_owned()));
-                    match self.mode {
-                        PermissionMode::AutoReview => review = true,
-                        _ => reasons.push(AskReason::Mode(self.mode)),
-                    }
+                    reasons.push(AskReason::Mode(self.mode));
                 }
             }
         }
 
-        if !reasons.is_empty() {
+        self.approval(reasons, offer)
+    }
+
+    fn approval(&self, mut reasons: Vec<AskReason>, offer: Vec<SessionGrant>) -> Evaluation {
+        if reasons.is_empty() {
+            Evaluation::Allow
+        } else if self.mode == PermissionMode::AutoReview
+            && !reasons
+                .iter()
+                .any(|reason| matches!(reason, AskReason::Dangerous(_)))
+        {
+            reasons.retain(|reason| !matches!(reason, AskReason::Mode(_)));
+            Evaluation::Review {
+                reasons,
+                grants: offer,
+            }
+        } else {
             Evaluation::Ask {
                 reasons,
                 grants: offer,
             }
-        } else if review {
-            Evaluation::Review { grants: offer }
-        } else {
-            Evaluation::Allow
         }
     }
 }
@@ -637,6 +720,62 @@ impl PermissionGate {
         policy.evaluate_with_scratch(tool, args, grants, scratch.as_deref())
     }
 
+    /// Build the launch policy for an approved call. Session command prefixes
+    /// never disable the filesystem sandbox. Only bash supports one-shot elevation.
+    pub(crate) fn command_sandbox(&self, tool: &str, args: &Value) -> zp_agent::CommandSandbox {
+        let policy = self.policy();
+        // Platforms without an OS backend retain approval checks only. A requested
+        // network block still requires a backend and fails closed in the launcher.
+        let unrestricted = !zp_tools::sandbox::SUPPORTED
+            || policy.mode == PermissionMode::FullAuto
+            || escalated(tool, args);
+        let mut protected = Vec::new();
+        let writable_roots = if unrestricted {
+            None
+        } else {
+            let mut roots = Vec::new();
+            let scratch = self.scratch_for_policy(&policy);
+            let read_only = matches!(tool, "bash" | "exec_command")
+                && policy.mode == PermissionMode::Ask
+                && matches!(
+                    shell::assess(
+                        args["command"].as_str().unwrap_or_default(),
+                        &[],
+                        &policy.root,
+                        &policy.temp_directories,
+                        scratch.as_deref(),
+                        false
+                    ),
+                    shell::CommandAssessment::Allowed
+                );
+            if read_only {
+                roots.extend(scratch);
+            } else {
+                roots.push(policy.root.clone());
+                roots.extend(policy.additional_directories);
+                roots.extend(policy.temp_directories);
+                roots.extend(self.grants().directories);
+                roots.retain(|p| p.is_dir() && p.parent().is_some());
+                roots.sort();
+                roots.dedup();
+                for root in &roots {
+                    protected.extend(PROTECTED.iter().map(|name| root.join(name)));
+                }
+            }
+            Some(roots)
+        };
+        zp_agent::CommandSandbox {
+            writable_roots,
+            protected,
+            network: policy.network_access == NetworkAccess::Allow,
+        }
+    }
+
+    /// A user-entered local command is explicitly authorized for the workspace.
+    pub fn local_sandbox(&self) -> zp_agent::CommandSandbox {
+        self.command_sandbox("local", &Value::Null)
+    }
+
     /// Decides about one call: allowed, reviewed, or answered by the user.
     pub async fn check(
         &self,
@@ -646,13 +785,25 @@ impl PermissionGate {
         messages: &[AgentMessage],
         cancel: &CancellationToken,
     ) -> ToolCallDecision {
+        if escalated(&call.name, args)
+            && args["justification"]
+                .as_str()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            return ToolCallDecision::block(
+                "A one-time sandbox exception requires a justification.",
+            );
+        }
         let policy = self.policy();
         let current_grants = self.grants();
         let evaluation = self.evaluate_call(&policy, &call.name, args, &current_grants);
         let (reasons, grants, description) = match evaluation {
             Evaluation::Allow => return ToolCallDecision::Allow,
             Evaluation::Ask { reasons, grants } => (reasons, grants, None),
-            Evaluation::Review { grants } => {
+            Evaluation::Review {
+                mut reasons,
+                grants,
+            } => {
                 let intent = last_user_text(messages);
                 let _reviewing = Reviewing::start(self.approver.as_ref(), &call.id);
                 let review = async {
@@ -690,17 +841,13 @@ impl PermissionGate {
                     () = cancel.cancelled() => return aborted(),
                     verdict = review => verdict,
                 };
-                match verdict {
+                let (reason, summary) = match verdict {
                     Ok(review::Verdict::Allow(_)) => return ToolCallDecision::Allow,
-                    Ok(review::Verdict::Ask { reason, summary }) => {
-                        (vec![AskReason::Review(reason)], grants, summary)
-                    }
-                    Err(error) => (
-                        vec![AskReason::Review(format!("review failed ({error:#})"))],
-                        grants,
-                        None,
-                    ),
-                }
+                    Ok(review::Verdict::Ask { reason, summary }) => (reason, summary),
+                    Err(error) => (format!("review failed ({error:#})"), None),
+                };
+                reasons.push(AskReason::Review(reason));
+                (reasons, grants, summary)
             }
         };
         let request = PermissionRequest {
@@ -981,7 +1128,7 @@ mod tests {
         policy.temp_directories.clear();
         assert!(matches!(
             policy.evaluate("write", &write(&temp.join("notes.txt")), &none),
-            Evaluation::Ask { .. }
+            Evaluation::Review { .. }
         ));
         assert!(matches!(
             policy.evaluate(
@@ -1058,6 +1205,19 @@ mod tests {
         }
     }
 
+    fn check_workspace_command(mode: PermissionMode, evaluation: Evaluation) {
+        match mode {
+            PermissionMode::Ask => assert!(matches!(evaluation, Evaluation::Ask { .. })),
+            PermissionMode::AutoEdit if !zp_tools::sandbox::SUPPORTED => {
+                assert!(matches!(evaluation, Evaluation::Ask { .. }))
+            }
+            PermissionMode::AutoReview if !zp_tools::sandbox::SUPPORTED => {
+                assert!(matches!(evaluation, Evaluation::Review { .. }))
+            }
+            _ => assert_eq!(evaluation, Evaluation::Allow),
+        }
+    }
+
     #[test]
     fn modes_scope_and_grants() {
         let dir = tempfile::tempdir().unwrap();
@@ -1120,10 +1280,6 @@ mod tests {
 
         let auto_edit = policy(PermissionMode::AutoEdit, &root);
         assert_eq!(auto_edit.evaluate("edit", &edit, &none), Evaluation::Allow);
-        assert!(matches!(
-            auto_edit.evaluate("bash", &test, &none),
-            Evaluation::Ask { .. }
-        ));
         assert_eq!(
             auto_edit.evaluate("bash", &json!({"command": "git status -s"}), &none),
             Evaluation::Allow,
@@ -1140,23 +1296,11 @@ mod tests {
         ));
 
         let review = policy(PermissionMode::AutoReview, &root);
-        assert!(matches!(
-            review.evaluate("bash", &test, &none),
-            Evaluation::Review { .. }
-        ));
-        assert_eq!(
-            review.evaluate("bash", &rm, &none),
-            Evaluation::Review {
-                grants: vec![SessionGrant::Command("cargo test".into())]
+        for args in [&test, &rm] {
+            for policy in [&auto_edit, &review] {
+                check_workspace_command(policy.mode, policy.evaluate("bash", args, &none));
             }
-        );
-        assert_eq!(
-            ask(auto_edit.evaluate("bash", &rm, &none)),
-            (
-                vec![AskReason::Mode(PermissionMode::AutoEdit)],
-                vec![SessionGrant::Command("cargo test".into())]
-            )
-        );
+        }
         assert_eq!(review.evaluate("edit", &edit, &none), Evaluation::Allow);
 
         let full = policy(PermissionMode::FullAuto, &root);
@@ -1241,13 +1385,13 @@ mod tests {
                 &json!({"command": "cd src && ls && pwd && cargo test && git status"}),
                 &none,
             );
-            let expected = vec![SessionGrant::Command("cargo test".into())];
-            match mode {
-                PermissionMode::FullAuto => assert_eq!(evaluation, Evaluation::Allow),
-                PermissionMode::AutoReview => {
-                    assert_eq!(evaluation, Evaluation::Review { grants: expected })
-                }
-                _ => assert_eq!(ask(evaluation).1, expected),
+            if mode == PermissionMode::Ask {
+                assert_eq!(
+                    ask(evaluation).1,
+                    [SessionGrant::Command("cargo test".into())]
+                );
+            } else {
+                check_workspace_command(mode, evaluation);
             }
             if mode != PermissionMode::FullAuto {
                 let (reasons, grants) = ask(policy.evaluate(
@@ -1306,20 +1450,26 @@ mod tests {
                     "find . -exec touch output.txt ';'",
                     "rg --pre=sh pattern",
                     "head file.txt && cargo test",
-                    "head file.txt && git push",
                 ] {
-                    assert_ne!(
+                    check_workspace_command(
+                        mode,
                         policy.evaluate("bash", &json!({"command": command}), &grants),
-                        Evaluation::Allow,
-                        "{mode:?}: {command}"
                     );
                 }
+                assert!(matches!(
+                    policy.evaluate(
+                        "bash",
+                        &json!({"command":"head file.txt && git push"}),
+                        &grants
+                    ),
+                    Evaluation::Ask { .. }
+                ));
             }
         }
     }
 
     #[test]
-    fn unverified_shell_syntax_goes_directly_to_the_user() {
+    fn unverified_shell_syntax_requires_approval_without_edit_sandbox() {
         let dir = tempfile::tempdir().unwrap();
         let grants = Grants::default();
         for mode in [
@@ -1340,9 +1490,13 @@ mod tests {
             ] {
                 assert_eq!(
                     policy.evaluate("bash", &json!({"command": command}), &grants),
-                    Evaluation::Ask {
-                        reasons: vec![AskReason::UnverifiedShell],
-                        grants: Vec::new(),
+                    if mode != PermissionMode::Ask && zp_tools::sandbox::SUPPORTED {
+                        Evaluation::Allow
+                    } else {
+                        Evaluation::Ask {
+                            reasons: vec![AskReason::UnverifiedShell],
+                            grants: Vec::new(),
+                        }
                     },
                     "{mode:?}: {command}"
                 );
@@ -1411,18 +1565,13 @@ mod tests {
                     &json!({"command": "echo hello > file && cargo test"}),
                     &grants,
                 );
-                assert!(matches!(
-                    evaluation,
-                    Evaluation::Ask { .. } | Evaluation::Review { .. }
-                ));
+                check_workspace_command(mode, evaluation);
             }
         }
     }
 
-    /// Routine Git and echo writes in the project run in the edit modes; Git that can run
-    /// other programs or change settings, and writes outside the project, do not.
     #[test]
-    fn edit_modes_only_run_routine_git_and_echo_writes_in_the_project() {
+    fn edit_modes_rely_on_sandbox_for_non_dangerous_git_and_redirections() {
         let dir = tempfile::tempdir().unwrap();
         let base = canonical(dir.path());
         let root = base.join("project");
@@ -1508,20 +1657,7 @@ mod tests {
             }
             for command in not_routine {
                 let evaluation = evaluate(command);
-                match mode {
-                    PermissionMode::FullAuto => assert_eq!(evaluation, Evaluation::Allow),
-                    PermissionMode::AutoReview => assert!(
-                        matches!(evaluation, Evaluation::Review { .. }),
-                        "reviewed: {command}: {evaluation:?}"
-                    ),
-                    _ => {
-                        let (reasons, _) = ask(evaluation);
-                        assert!(
-                            matches!(&reasons[..], [AskReason::Mode(_)]),
-                            "{mode:?}: {command}: {reasons:?}"
-                        );
-                    }
-                }
+                check_workspace_command(mode, evaluation);
             }
             for command in dangerous {
                 let evaluation = evaluate(command);
@@ -1579,10 +1715,7 @@ mod tests {
                     &json!({"command": "python3 script.py && cargo test"}),
                     &grants,
                 );
-                assert!(matches!(
-                    evaluation,
-                    Evaluation::Ask { .. } | Evaluation::Review { .. }
-                ));
+                check_workspace_command(mode, evaluation);
             }
         }
     }
@@ -1607,7 +1740,7 @@ mod tests {
                 &Grants::default(),
             );
             assert!(
-                matches!(&evaluation, Evaluation::Ask { reasons, .. } if matches!(&reasons[0], AskReason::OutsideProject(p) if p[0] == base.join("elsewhere/new.txt"))),
+                matches!((&evaluation, mode), (Evaluation::Ask { reasons, .. }, PermissionMode::AutoEdit) | (Evaluation::Review { reasons, .. }, PermissionMode::AutoReview) if matches!(&reasons[0], AskReason::OutsideProject(p) if p[0] == base.join("elsewhere/new.txt"))),
                 "{mode:?}: {evaluation:?}"
             );
             for command in [

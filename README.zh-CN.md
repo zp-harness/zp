@@ -73,6 +73,16 @@ tar -xzf ZP-<version>-linux-x86_64.tar.gz
 
 运行 `zp` 可恢复上次会话中的项目，或运行 `zp <DIR>` 将指定文件夹作为项目打开。设置、会话及其他数据保存在 `~/.zp` 下（可通过设置环境变量 `ZP_HOME` 指定其他目录）。
 
+### 命令沙箱
+
+在 macOS（Seatbelt）和 Linux（需安装支持命名空间的 `bubblewrap`）上，ZP 会对 Agent 命令、Agent PTY、子代理以及 `!command` 启用沙箱隔离。Windows 目前仅做审批检查，因此开启阻止联网时会禁止启动命令。
+
+可在 **Settings › Permissions** 中配置策略：
+
+- **文件系统**：命令可正常读取文件，但写入限制在工作区、已授权目录和临时目录内（**Ask every time** 模式下自动放行的只读检查仅限会话临时目录）；**Full auto** 会取消文件系统限制。
+- **审批与例外**：**Auto-approve edits** 会在沙箱内直接执行常规工作区命令，遇到危险操作、受保护配置修改或一次性工作区外写入例外时再询问你；**Auto-review** 会先将非危险例外交由模型审核，无法通过时再交给你。
+- **网络沙箱**：默认为 **Allow network**。选择 **Block network** 会拦截新启动命令的联网（即使在 **Full auto** 下也是如此），但不影响交互式终端、MCP 服务器和 ZP 自身的模型连接。该项与 CLI 共用 `~/.zp/settings.json` 中的 `permissions.networkAccess`（`allow` / `block`），项目配置无法覆盖。
+
 ## 更新
 
 ZP 启动后会检查 GitHub 上的更新，之后每 6 小时检查一次。你可以在 **Settings › About** 中关闭自动检查。发现更新时，标题栏会出现 **Update** 按钮。在确认之前不会下载任何内容，且每次下载在安装前都会校验签名发布清单（signed release manifest）与 SHA-256 哈希。
@@ -96,7 +106,7 @@ ZP 启动后会检查 GitHub 上的更新，之后每 6 小时检查一次。你
 - **Linux**（Debian / Ubuntu）：
 
   ```sh
-  sudo apt-get install -y build-essential pkg-config \
+  sudo apt-get install -y bubblewrap build-essential pkg-config \
     libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev \
     libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-xinput-dev \
     libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev libglib2.0-dev libfontconfig-dev \

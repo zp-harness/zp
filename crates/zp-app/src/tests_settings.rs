@@ -918,6 +918,17 @@ fn permission_settings_apply_to_open_projects(cx: &mut TestAppContext) {
         PermissionMode::AutoEdit
     );
 
+    use zp_core::permissions::NetworkAccess;
+    let access = |cx: &mut TestAppContext| conversation.read_with(cx, |v, _| v.network_access());
+    assert_eq!(access(cx), NetworkAccess::Allow);
+    for mode in [NetworkAccess::Block, NetworkAccess::Allow] {
+        window
+            .update(cx, |view, _, cx| view.set_network_access(mode, cx))
+            .unwrap();
+        assert_eq!(saved(&data).permissions.network_access, Some(mode));
+        assert_eq!(access(cx), mode);
+    }
+
     // Lists are saved with the button; unavailable review models are refused.
     let [commands, _directories] = window
         .update(cx, |view, _, _| view.permission_inputs())

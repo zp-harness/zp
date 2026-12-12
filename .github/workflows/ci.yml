@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -36,9 +37,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential pkg-config \
+            bubblewrap build-essential pkg-config \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev \
             libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-xinput-dev \
             libegl1-mesa-dev libgles2-mesa-dev libglib2.0-dev libfontconfig-dev libdbus-1-dev
       - run: cargo clippy --workspace --all-targets
-      - run: cargo test --workspace
+      - name: Test approval rules and command sandbox
+        run: cargo test --locked --workspace --test permissions --test sandbox
+      - run: cargo test --locked --workspace

@@ -601,7 +601,7 @@ async fn execute(
     emit: &Emit,
     cancel: &CancellationToken,
 ) -> Finalized {
-    let ctx = {
+    let mut ctx = {
         let emit = emit.clone();
         let (id, name) = (call.id.clone(), call.name.clone());
         ToolContext::new(
@@ -617,6 +617,7 @@ async fn execute(
             },
         )
     };
+    ctx.sandbox = config.hooks.command_sandbox(&call.name, &args);
     let started = Instant::now();
     let outcome = AssertUnwindSafe(async { tool.execute(args.clone(), ctx.clone()).await })
         .catch_unwind()

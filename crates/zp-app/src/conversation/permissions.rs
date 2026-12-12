@@ -84,6 +84,17 @@ impl ConversationView {
         !self.approvals.is_empty() || !self.questions.is_empty() || self.has_plan_for_review()
     }
 
+    #[cfg(test)]
+    pub(crate) fn network_access(&self) -> zp_core::permissions::NetworkAccess {
+        self.coding
+            .as_ref()
+            .unwrap()
+            .permissions()
+            .unwrap()
+            .policy()
+            .network_access
+    }
+
     /// The mode of this conversation's permission checks.
     pub fn permission_mode(&self) -> PermissionMode {
         self.coding
@@ -383,8 +394,12 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(gate) = self.coding.as_ref().and_then(|c| c.permissions()) {
-            gate.set_mode(mode);
+        if let Some(coding) = &self.coding
+            && let Some(gate) = coding.permissions()
+        {
+            let mut policy = gate.policy();
+            policy.mode = mode;
+            coding.set_permission_policy(policy);
         }
         self.picker = None;
         self.focus_composer(window, cx);
@@ -482,7 +497,12 @@ impl ConversationView {
                 .and_then(|row| self.transcript.assistant(row))
                 .and_then(|message| message.tool_calls().find(|call| call.id == call_id))
                 .is_some_and(|call| super::subagents::is_card(&call.name));
+        let exception = request
+            .reasons
+            .iter()
+            .any(|r| matches!(r, AskReason::Sandbox(_)));
         let title = match request.kind {
+            ToolKind::Execute if exception => "Allow this command outside the filesystem sandbox?",
             ToolKind::Execute if from_subagent => "Let the subagent run this command?",
             ToolKind::Execute => "Run this command?",
             ToolKind::Edit if from_subagent && outside => {
@@ -517,13 +537,16 @@ impl ConversationView {
                 .child(label)
         };
         let id = call_id.to_owned();
-        let approve = button("approve", "Approve".into())
-            .bg(colors.accent)
-            .text_color(colors.accent_text)
-            .border_color(colors.accent)
-            .on_click(
-                cx.listener(move |this, _, _, cx| this.answer_approval(&id, Decision::Allow, cx)),
-            );
+        let approve = button(
+            "approve",
+            if exception { "Approve once" } else { "Approve" }.into(),
+        )
+        .bg(colors.accent)
+        .text_color(colors.accent_text)
+        .border_color(colors.accent)
+        .on_click(
+            cx.listener(move |this, _, _, cx| this.answer_approval(&id, Decision::Allow, cx)),
+        );
         let id = call_id.to_owned();
         let for_session = (!request.grants.is_empty()).then(|| {
             let grants: Vec<String> = request.grants.iter().map(|g| g.describe()).collect();

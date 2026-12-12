@@ -49,7 +49,7 @@ Version: $deb_version
 Section: devel
 Priority: optional
 Architecture: $debarch
-Depends: libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libwayland-client0, libsecret-1-0
+Depends: bubblewrap, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libwayland-client0, libsecret-1-0
 Maintainer: ZP <zp@users.noreply.github.com>
 Description: A lightweight, native and high performance GUI Harness
 CONTROL

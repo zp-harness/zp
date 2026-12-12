@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::permissions::jev::JevSettings;
-use crate::permissions::{PermissionMode, PermissionPolicy, ReviewBackend};
+use crate::permissions::{NetworkAccess, PermissionMode, PermissionPolicy, ReviewBackend};
 
 /// Permission settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +18,9 @@ pub struct PermissionSettings {
     /// The default mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<PermissionMode>,
+    /// Only the user can change network access for sandboxed processes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_access: Option<NetworkAccess>,
     /// Model for auto-review, as `provider/model`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_model: Option<String>,
@@ -367,6 +370,7 @@ impl ProjectSettings {
             commands.extend(settings.allow_commands.iter().cloned());
         }
         PermissionPolicy {
+            network_access: global.network_access.unwrap_or_default(),
             mode: mode
                 .or(project.and_then(|p| p.mode))
                 .or(global.mode)
@@ -403,6 +407,25 @@ impl ProjectSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_global_settings_can_change_network_access() {
+        let mut settings = ProjectSettings::default();
+        let root = Path::new("/work");
+        assert_eq!(
+            settings.permission_policy(root, None).network_access,
+            NetworkAccess::Allow
+        );
+        settings.global.permissions.network_access = Some(NetworkAccess::Block);
+        settings.project = Some(
+            serde_json::from_str(r#"{"permissions":{"networkAccess":"allow","mode":"fullAuto"}}"#)
+                .unwrap(),
+        );
+        assert_eq!(
+            settings.permission_policy(root, None).network_access,
+            NetworkAccess::Block
+        );
+    }
 
     #[test]
     fn layers_and_round_trip() {

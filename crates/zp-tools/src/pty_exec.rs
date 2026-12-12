@@ -99,6 +99,7 @@ impl SessionBuffer {
 }
 
 struct PtySession {
+    sandbox: Option<zp_agent::CommandSandbox>,
     cmd_tx: mpsc::Sender<SessionCommand>,
     state: Arc<Mutex<SessionBuffer>>,
     notify: Arc<Notify>,
@@ -256,12 +257,14 @@ impl PtySessionPool {
         shell: &Shell,
         command: &str,
         workdir: &Path,
+        sandbox: Option<zp_agent::CommandSandbox>,
     ) -> anyhow::Result<(u64, Arc<PtySession>)> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
 
-        let mut args = shell.args.clone();
+        let launch = crate::sandbox::launch(shell, sandbox.as_ref())?;
+        let mut args = launch.args;
         args.push(command.to_owned());
-        let tty_shell = tty::Shell::new(shell.program.to_string_lossy().into_owned(), args);
+        let tty_shell = tty::Shell::new(launch.program.to_string_lossy().into_owned(), args);
         let env = HashMap::from([
             #[cfg(unix)]
             (
@@ -305,6 +308,7 @@ impl PtySessionPool {
             .context("Failed to spawn PTY reader thread")?;
 
         let session = Arc::new(PtySession {
+            sandbox,
             cmd_tx,
             state,
             notify,
@@ -910,7 +914,9 @@ impl AgentTool for ExecCommandTool {
                 );
             }
 
-            let (session_id, session) = self.pool.spawn(&self.shell, command, &workdir)?;
+            let (session_id, session) =
+                self.pool
+                    .spawn(&self.shell, command, &workdir, ctx.sandbox.clone())?;
             match wait_for_session(&session, yield_time, max_lines, max_bytes, &ctx).await {
                 WaitOutcome::Cancelled => {
                     self.pool.remove(session_id);
@@ -1021,6 +1027,9 @@ impl AgentTool for WriteStdinTool {
                 .get(session_id)
                 .ok_or_else(|| anyhow!("Unknown or already closed PTY session: {session_id}"))?;
 
+            if !kill && !chars.is_empty() && session.sandbox != ctx.sandbox {
+                bail!("Sandbox policy changed. Start a new PTY before sending input.");
+            }
             if kill {
                 self.pool.remove(session_id);
                 session.kill_and_wait().await;

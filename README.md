@@ -73,6 +73,16 @@ tar -xzf ZP-<version>-linux-x86_64.tar.gz
 
 Run `zp` to restore the projects from your last session, or `zp <DIR>` to open a folder as a project. Settings, sessions and other data are stored in `~/.zp` (set `ZP_HOME` to use another directory).
 
+### Command sandbox
+
+On macOS (Seatbelt) and Linux (`bubblewrap` with namespaces), ZP isolates agent commands, agent PTYs, subagents and `!command` runs. Windows currently uses approval checks only, so blocking network access prevents command launches there.
+
+Configure behavior in **Settings › Permissions**:
+
+- **Filesystem**: Commands can read normally, while writes stay within the workspace, permitted directories and temp paths (or session scratch space for automatic read-only checks in **Ask every time**). **Full auto** lifts filesystem limits.
+- **Approvals**: **Auto-approve edits** runs routine workspace commands in the sandbox and asks before dangerous actions, protected edits or one-time workspace exceptions. **Auto-review** sends non-dangerous exceptions to a reviewer first and falls back to you.
+- **Network**: Defaults to **Allow network**. **Block network** disables networking for new commands (including **Full auto**), leaving the interactive terminal, MCP servers and ZP's model connections untouched. Set globally in `~/.zp/settings.json` (`permissions.networkAccess`: `allow` / `block`) for both the GUI and CLI; project settings cannot override it.
+
 ## Updates
 
 ZP checks GitHub for updates after it starts and then every six hours. You can turn this off in **Settings › About**. When an update is found, an **Update** button appears in the title bar. Nothing is downloaded until you confirm, and every download is checked against a signed release manifest and its SHA-256 hash before it is installed.
@@ -96,7 +106,7 @@ Builds made from source can check for updates but cannot install them, because t
 - **Linux** (Debian / Ubuntu):
 
   ```sh
-  sudo apt-get install -y build-essential pkg-config \
+  sudo apt-get install -y bubblewrap build-essential pkg-config \
     libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev \
     libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-xinput-dev \
     libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev libglib2.0-dev libfontconfig-dev \

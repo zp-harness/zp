@@ -20,6 +20,7 @@ mod output;
 mod path;
 mod pty_exec;
 mod read;
+pub mod sandbox;
 mod search;
 mod secrets;
 mod shell;

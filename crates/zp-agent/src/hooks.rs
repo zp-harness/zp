@@ -178,6 +178,11 @@ pub trait AgentHooks: Send + Sync {
         Box::pin(async { ToolCallDecision::Allow })
     }
 
+    /// Process policy for a validated and approved call.
+    fn command_sandbox(&self, _tool: &str, _args: &Value) -> Option<crate::CommandSandbox> {
+        None
+    }
+
     /// Adjusts an executed tool result before it is reported.
     fn after_tool_call<'a>(
         &'a self,

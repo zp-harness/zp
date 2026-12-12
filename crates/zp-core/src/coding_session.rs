@@ -32,6 +32,15 @@ use crate::system_prompt::{SystemPromptOptions, build_system_prompt, load_contex
 const COMPACTION_PREFIX: &str = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
 const COMPACTION_SUFFIX: &str = "\n</summary>";
 
+fn append_permissions(prompt: &mut String, gate: Option<&PermissionGate>) {
+    if let Some(gate) = gate {
+        let policy = gate.policy();
+        let text =
+            crate::context_updates::permission_context(Some(policy.mode), policy.network_access);
+        prompt.push_str(&format!("\n\n<permissions>\n{text}\n</permissions>"));
+    }
+}
+
 /// Shows custom transcript messages to the model as user messages (compaction summaries
 /// are wrapped so the model knows what they are), checks tool calls against the
 /// permissions, and moves file contents of `write` / `edit` results into the snapshot
@@ -54,6 +63,19 @@ pub struct CodingHooks {
 }
 
 impl AgentHooks for CodingHooks {
+    fn command_sandbox(
+        &self,
+        tool: &str,
+        args: &serde_json::Value,
+    ) -> Option<zp_agent::CommandSandbox> {
+        if ToolKind::of(tool) != ToolKind::Execute {
+            return None;
+        }
+        self.permissions
+            .as_ref()
+            .map(|gate| gate.command_sandbox(tool, args))
+    }
+
     fn compact_context<'a>(
         &'a self,
         request: BeforeModelRequest<'a>,
@@ -702,7 +724,7 @@ impl CodingSession {
         let scratch_directory = permissions
             .as_deref()
             .and_then(PermissionGate::scratch_directory);
-        let system_prompt = build_system_prompt(&SystemPromptOptions {
+        let mut system_prompt = build_system_prompt(&SystemPromptOptions {
             cwd: &cwd,
             tools: &enabled_tools,
             context_files: &context_files,
@@ -711,9 +733,14 @@ impl CodingSession {
             skills: Some(&skills),
             scratch_directory: scratch_directory.as_deref(),
         });
+        append_permissions(&mut system_prompt, permissions.as_deref());
         let cache_state = Arc::new(Mutex::new(PromptCacheState::new(DynamicContext {
             cwd: cwd.clone(),
             permission_mode: permissions.as_deref().map(|gate| gate.policy().mode),
+            network_access: permissions
+                .as_deref()
+                .map(|gate| gate.policy().network_access)
+                .unwrap_or_default(),
             scratch_directory,
             trusted,
             context_files,
@@ -1140,6 +1167,11 @@ impl CodingSession {
         DynamicContext {
             cwd: self.cwd.clone(),
             permission_mode: self.permissions.as_deref().map(|gate| gate.policy().mode),
+            network_access: self
+                .permissions
+                .as_deref()
+                .map(|gate| gate.policy().network_access)
+                .unwrap_or_default(),
             scratch_directory: self
                 .permissions
                 .as_deref()
@@ -1176,6 +1208,7 @@ impl CodingSession {
             skills: Some(&skills),
             scratch_directory: scratch_directory.as_deref(),
         });
+        append_permissions(&mut prompt, self.permissions.as_deref());
         let in_plan_mode = planning || tools.iter().any(|tool| tool.name() == plan::SUBMIT_PLAN);
         if in_plan_mode {
             prompt.push_str("\n\n<plan_mode>\n");
@@ -1187,6 +1220,11 @@ impl CodingSession {
         let dynamic = DynamicContext {
             cwd: self.cwd.clone(),
             permission_mode: self.permissions.as_deref().map(|gate| gate.policy().mode),
+            network_access: self
+                .permissions
+                .as_deref()
+                .map(|gate| gate.policy().network_access)
+                .unwrap_or_default(),
             scratch_directory,
             trusted,
             context_files: files,

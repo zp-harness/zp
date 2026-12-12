@@ -579,6 +579,7 @@ impl SubagentTool {
                     config,
                     agy::AgyTask {
                         cwd: &task.scope.root,
+                        sandbox: self.permissions.as_ref().map(|gate| gate.local_sandbox()),
                         model,
                         prompt: &prompt,
                         writes: task.writes,
@@ -1012,6 +1013,7 @@ impl AgentTool for CheckedCommandTool {
         ctx: ToolContext,
     ) -> BoxFuture<'a, anyhow::Result<AgentToolResult>> {
         Box::pin(async move {
+            let mut ctx = ctx;
             if let Some(gate) = &self.permissions {
                 let call = zp_ai::ToolCall {
                     id: self.parent_call_id.clone(),
@@ -1025,6 +1027,7 @@ impl AgentTool for CheckedCommandTool {
                 {
                     bail!(reason.unwrap_or_else(|| "The command was not allowed".to_owned()));
                 }
+                ctx.sandbox = Some(gate.command_sandbox(self.name(), &args));
             }
             self.tool.execute(args, ctx).await
         })
