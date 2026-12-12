@@ -109,6 +109,8 @@ pub struct BeforeModelRequest<'a> {
     pub trigger: CompactionTrigger,
     /// Model and request identity captured at the start of the run.
     pub run: &'a crate::ToolRun,
+    /// Output limit overridden for this run, if any.
+    pub max_tokens: Option<u64>,
     /// Transcript including any new prompts and tool results.
     pub messages: &'a [AgentMessage],
     /// System prompt sent with this request.

@@ -26,7 +26,7 @@ use crate::UsageTotals;
 pub struct CompactionSettings {
     /// Compact automatically when the context gets close to the window.
     pub enabled: bool,
-    /// Compact once fewer than this many tokens of the window are left.
+    /// Minimum headroom for automatic compaction and budget for summarization.
     pub reserve_tokens: u64,
     /// Recent tokens kept verbatim.
     pub keep_recent_tokens: u64,
@@ -223,17 +223,33 @@ pub(crate) fn request_overhead(system_prompt: Option<&str>, tools: &[Tool]) -> u
 }
 
 impl CompactionSettings {
-    /// Auto-compaction runs before a request when its context exceeds this limit.
-    pub fn threshold(&self, context_window: u64) -> Option<u64> {
-        (self.enabled && context_window > 0)
-            .then(|| context_window.saturating_sub(self.reserve_tokens))
+    /// Limit the threshold to 85% even when the reserves leave more space.
+    pub fn threshold(&self, model: &Model, max_tokens: Option<u64>) -> Option<u64> {
+        const MAX_OUTPUT_RESERVE: u64 = 128_000;
+        let window = model.context_window;
+        if !self.enabled || window == 0 {
+            return None;
+        }
+        let output = max_tokens
+            .unwrap_or(model.max_tokens)
+            .min(MAX_OUTPUT_RESERVE);
+        let available = window
+            .saturating_sub(self.reserve_tokens)
+            .saturating_sub(output);
+        let ceiling = (u128::from(window) * 85 / 100) as u64;
+        Some(available.min(ceiling))
     }
 }
 
-/// Whether a context of `tokens` should be compacted for a window of `context_window`.
-pub fn should_compact(tokens: u64, context_window: u64, settings: &CompactionSettings) -> bool {
+/// Whether the next request exceeds the automatic compaction threshold.
+pub fn should_compact(
+    tokens: u64,
+    model: &Model,
+    max_tokens: Option<u64>,
+    settings: &CompactionSettings,
+) -> bool {
     settings
-        .threshold(context_window)
+        .threshold(model, max_tokens)
         .is_some_and(|limit| tokens > limit)
 }
 
@@ -775,6 +791,42 @@ mod tests {
     }
 
     #[test]
+    fn threshold_reserves_output_and_triggers_above_the_limit() {
+        let settings = CompactionSettings::default();
+        let mut model = zp_ai::FauxProvider::default().model();
+        model.context_window = 1_000_000;
+        model.max_tokens = 384_000;
+        assert_eq!(settings.threshold(&model, None), Some(850_000));
+        assert_eq!(settings.threshold(&model, Some(64_000)), Some(850_000));
+        assert!(!should_compact(850_000, &model, None, &settings));
+        assert!(should_compact(850_001, &model, None, &settings));
+        model.context_window = 800_000;
+        assert_eq!(settings.threshold(&model, None), Some(655_616));
+        assert_eq!(settings.threshold(&model, Some(256_000)), Some(655_616));
+        model.context_window = 128_000;
+        model.max_tokens = 32_000;
+        assert_eq!(settings.threshold(&model, None), Some(79_616));
+        assert!(should_compact(96_000, &model, None, &settings));
+        assert_eq!(settings.threshold(&model, Some(8_192)), Some(103_424));
+        assert!(!should_compact(96_000, &model, Some(8_192), &settings));
+        assert_eq!(
+            CompactionSettings {
+                enabled: false,
+                ..settings
+            }
+            .threshold(&model, None),
+            None
+        );
+        model.context_window = 100_000;
+        model.max_tokens = 0;
+        assert_eq!(settings.threshold(&model, None), Some(83_616));
+        model.max_tokens = model.context_window;
+        assert_eq!(settings.threshold(&model, None), Some(0));
+        model.context_window = 0;
+        assert!(!should_compact(120_000, &model, None, &settings));
+    }
+
+    #[test]
     fn estimates_and_thresholds() {
         assert_eq!(estimate_tokens(&AgentMessage::user("abcdefgh")), 2);
         let mut answered = AssistantMessage::empty("faux", "faux", "faux-1");
@@ -798,23 +850,6 @@ mod tests {
         let mut messages = messages;
         messages.push(unreported.into());
         assert_eq!(context_tokens(&messages), 1010 + 20);
-        let s = CompactionSettings::default();
-        assert_eq!(s.threshold(128_000), Some(111_616));
-        assert!(!should_compact(111_616, 128_000, &s));
-        assert!(should_compact(111_617, 128_000, &s));
-        assert_eq!(s.threshold(0), None);
-        assert_eq!(s.threshold(8_192), Some(0));
-        assert_eq!(
-            CompactionSettings {
-                enabled: false,
-                ..s
-            }
-            .threshold(128_000),
-            None
-        );
-        assert!(!should_compact(100_000, 128_000, &s));
-        assert!(should_compact(120_000, 128_000, &s));
-        assert!(!should_compact(120_000, 0, &s));
         assert!(is_context_overflow(
             "400: prompt is too long: 210000 tokens > 200000 maximum"
         ));

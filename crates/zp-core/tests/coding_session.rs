@@ -444,7 +444,7 @@ async fn compacts_before_the_model_request_after_tool_results() {
         faux.push(response);
     }
     let model = faux.model();
-    let reserve_tokens = model.context_window - 340;
+    let reserve_tokens = model.context_window - model.max_tokens - 340;
     let session = zp_session::Session::in_memory(project.path());
     let mut options = CodingSessionOptions::new(models(&faux), project.path(), session);
     options.model = Some(model);

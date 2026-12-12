@@ -242,6 +242,7 @@ async fn compact_context(
     let request = BeforeModelRequest {
         trigger,
         run: &config.run,
+        max_tokens: config.request_options.max_tokens,
         messages: context,
         system_prompt: config.system_prompt.as_deref(),
         tools: declarations,

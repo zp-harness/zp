@@ -109,11 +109,6 @@ impl ProjectWindow {
             colors.success
         };
 
-        let window_badge = format!(
-            "{} Context Window",
-            format_context_tokens(details.context_window)
-        );
-
         let card = gpui::div()
             .id("context-details-popover")
             .debug_selector(|| "context-details-popover".into())
@@ -147,7 +142,7 @@ impl ProjectWindow {
                     },
                 ))
             })
-            .child(render_header(&window_badge, status_dot, &colors))
+            .child(render_header(status_dot, &colors))
             .child(divider(colors.border))
             .child(render_composition(details, is_dark, track_color, &colors))
             .child(divider(colors.border))
@@ -171,18 +166,11 @@ impl ProjectWindow {
     }
 }
 
-fn format_context_tokens(tokens: u64) -> String {
-    match tokens {
-        1_000..1_000_000 => format!("{:.0}k", tokens as f64 / 1_000.0),
-        _ => format_tokens(tokens),
-    }
-}
-
 fn divider(color: Rgba) -> Div {
     gpui::div().h(px(1.)).w_full().bg(color)
 }
 
-fn render_header(window_badge: &str, status_dot: Rgba, colors: &crate::theme::ThemeColors) -> Div {
+fn render_header(status_dot: Rgba, colors: &crate::theme::ThemeColors) -> Div {
     gpui::div()
         .flex()
         .flex_col()
@@ -191,40 +179,21 @@ fn render_header(window_badge: &str, status_dot: Rgba, colors: &crate::theme::Th
             gpui::div()
                 .flex()
                 .items_center()
-                .justify_between()
                 .gap_2()
                 .child(
-                    gpui::div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            svg()
-                                .data(ICON_CHART)
-                                .size(px(14.))
-                                .text_color(colors.text_muted),
-                        )
-                        .child(
-                            gpui::div()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.text)
-                                .child("Context & Cache Details"),
-                        )
-                        .child(gpui::div().size(px(7.)).rounded_full().bg(status_dot)),
+                    svg()
+                        .data(ICON_CHART)
+                        .size(px(14.))
+                        .text_color(colors.text_muted),
                 )
                 .child(
                     gpui::div()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_full()
-                        .bg(colors.code_background)
-                        .border_1()
-                        .border_color(colors.border)
-                        .text_size(px(11.))
-                        .text_color(colors.text_muted)
-                        .child(window_badge.to_owned()),
-                ),
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(colors.text)
+                        .child("Context & Cache Details"),
+                )
+                .child(gpui::div().size(px(7.)).rounded_full().bg(status_dot)),
         )
         .child(
             gpui::div()
@@ -469,12 +438,14 @@ fn render_cache_performance(
                     colors,
                 )),
         )
-        .child(
-            gpui::div()
-                .text_size(px(11.5))
-                .text_color(colors.text_muted)
-                .child(details.cache_footnote()),
-        )
+        .when_some(details.cache_footnote(), |section, note| {
+            section.child(
+                gpui::div()
+                    .text_size(px(11.5))
+                    .text_color(colors.text_muted)
+                    .child(note),
+            )
+        })
 }
 
 fn leader_row(
@@ -518,7 +489,7 @@ fn render_totals_and_cost(
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors.text)
-                        .child("Tokens & Cost"),
+                        .child("Tokens"),
                 )
                 .child(
                     gpui::div()
@@ -581,11 +552,11 @@ mod tests {
             "Auto-compaction off"
         );
         assert!(
-            compaction_label(Some(111_616), 128_000, 100_000)
-                .contains("111,616 (87.2%) · 11,616 tokens left")
+            compaction_label(Some(103_424), 128_000, 100_000)
+                .contains("103,424 (80.8%) · 3,424 tokens left")
         );
-        assert!(compaction_label(Some(111_616), 128_000, 111_616).ends_with("0 tokens left"));
-        assert!(compaction_label(Some(111_616), 128_000, 111_617).ends_with("over threshold"));
+        assert!(compaction_label(Some(103_424), 128_000, 103_424).ends_with("0 tokens left"));
+        assert!(compaction_label(Some(103_424), 128_000, 103_425).ends_with("over threshold"));
     }
 
     #[gpui::test]

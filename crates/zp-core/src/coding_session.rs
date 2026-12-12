@@ -77,7 +77,7 @@ impl AgentHooks for CodingHooks {
             let overhead = compaction::request_overhead(request.system_prompt, request.tools);
             let before = compaction::estimate_context(request.messages, Some(model), overhead);
             if request.trigger == CompactionTrigger::Threshold
-                && !compaction::should_compact(before, model.context_window, settings)
+                && !compaction::should_compact(before, model, request.max_tokens, settings)
             {
                 return Ok(None);
             }
@@ -1389,8 +1389,10 @@ impl CodingSession {
     }
 
     /// Effective automatic compaction limit for this session and model.
-    pub fn compaction_threshold(&self, context_window: u64) -> Option<u64> {
-        self.compaction.settings.threshold(context_window)
+    pub fn compaction_threshold(&self, model: &Model) -> Option<u64> {
+        self.compaction
+            .settings
+            .threshold(model, self.agent.request_max_tokens())
     }
 
     /// Whether the current transcript is near the model's limit. Runs compact by
@@ -1399,7 +1401,8 @@ impl CodingSession {
         self.agent.model().is_some_and(|model| {
             compaction::should_compact(
                 self.context_tokens(),
-                model.context_window,
+                &model,
+                self.agent.request_max_tokens(),
                 &self.compaction.settings,
             )
         })

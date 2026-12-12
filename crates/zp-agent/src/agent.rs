@@ -533,6 +533,11 @@ impl Agent {
         lock(&self.shared.settings).tool_execution = mode;
     }
 
+    /// Output limit override for future requests.
+    pub fn request_max_tokens(&self) -> Option<u64> {
+        lock(&self.shared.settings).request_options.max_tokens
+    }
+
     /// Sets the request template for future runs.
     pub fn set_request_options(&self, options: StreamOptions) {
         lock(&self.shared.settings).request_options = options;

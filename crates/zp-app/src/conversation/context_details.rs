@@ -34,7 +34,6 @@ pub struct ContextCacheDetails {
     pub estimated_savings: f64,
     pub savings_percent: f64,
     pub assistant_turns: usize,
-    pub prefix_frozen: bool,
     pub total_tokens: u64,
     pub total_input_tokens: u64,
     pub total_output_tokens: u64,
@@ -76,18 +75,9 @@ impl ContextCacheDetails {
     }
 
     /// Contextual explanation shown below the cache metrics.
-    pub fn cache_footnote(&self) -> &'static str {
-        if self.assistant_turns == 0 {
-            "No requests sent yet. Cache metrics appear after the first turn."
-        } else if self.assistant_turns == 1 && self.cache_read_tokens == 0 {
-            "First message in conversation. Subsequent turns will reuse cache."
-        } else if self.prefix_frozen && self.cache_read_tokens > 0 {
-            "Prompt prefix is stable and actively reusing cached context."
-        } else if self.cache_read_tokens > 0 {
-            "Prompt caching active across recent turns."
-        } else {
-            "Provider did not report cache hits for recent turns."
-        }
+    pub fn cache_footnote(&self) -> Option<&'static str> {
+        (self.assistant_turns > 1 && self.cache_read_tokens == 0)
+            .then_some("Provider did not report cache hits for recent turns.")
     }
 }
 
@@ -224,7 +214,6 @@ pub fn compute_context_details(
     let messages = coding.agent().messages();
     let session = coding.session();
     let entries = session.entries();
-    let prefix_frozen = coding.is_prompt_prefix_frozen();
 
     compute_from_parts(
         &system_prompt,
@@ -235,8 +224,7 @@ pub fn compute_context_details(
         usage,
         streaming,
         streaming_usage,
-        prefix_frozen,
-        coding.compaction_threshold(model.context_window),
+        coding.compaction_threshold(model),
     )
 }
 
@@ -250,7 +238,6 @@ pub(crate) fn compute_from_parts(
     usage: &UsageTotals,
     streaming: Option<&AssistantMessage>,
     streaming_usage: Option<&Usage>,
-    prefix_frozen: bool,
     compaction_threshold: Option<u64>,
 ) -> ContextCacheDetails {
     let mut raw = Composition::default();
@@ -460,7 +447,6 @@ pub(crate) fn compute_from_parts(
         estimated_savings,
         savings_percent,
         assistant_turns,
-        prefix_frozen,
         total_tokens,
         total_input_tokens,
         total_output_tokens,
@@ -562,7 +548,6 @@ mod tests {
             &UsageTotals::default(),
             None,
             None,
-            false,
             None,
         );
         assert!(details.skills_tokens > 100);
@@ -635,7 +620,7 @@ mod tests {
         totals.last_context_tokens = 4_200;
         let messages = session.context().messages;
 
-        let details = compute_from_parts(
+        let mut details = compute_from_parts(
             &"s".repeat(1_600),
             &[],
             &messages,
@@ -644,8 +629,7 @@ mod tests {
             &totals,
             None,
             None,
-            true,
-            Some(111_616),
+            Some(103_424),
         );
 
         assert_eq!(details.context_window, 128_000);
@@ -673,7 +657,16 @@ mod tests {
         assert!(details.estimated_savings > 0.0);
         assert!(details.savings_percent > 0.0);
         assert_eq!(details.assistant_turns, 2);
-        assert!(details.prefix_frozen);
+        assert_eq!(details.cache_footnote(), None);
+        details.cache_read_tokens = 0;
+        assert_eq!(
+            details.cache_footnote(),
+            Some("Provider did not report cache hits for recent turns.")
+        );
+        for turns in [0, 1] {
+            details.assistant_turns = turns;
+            assert_eq!(details.cache_footnote(), None);
+        }
         assert!((details.input_cost + details.output_cost - details.total_cost).abs() < 1e-9);
     }
 }
