@@ -1,10 +1,10 @@
 # ZP
 
-<a href="https://github.com/arsfy/zp/releases/latest">
-    <img alt="Release" src="https://img.shields.io/github/v/release/arsfy/zp?style=flat-square">
+<a href="https://github.com/zp-harness/zp/releases/latest">
+    <img alt="Release" src="https://img.shields.io/github/v/release/zp-harness/zp?style=flat-square">
 </a>
-<a href="https://github.com/arsfy/zp/actions/workflows/ci.yml">
-    <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/arsfy/zp/ci.yml?branch=main&amp;style=flat-square&amp;label=CI">
+<a href="https://github.com/zp-harness/zp/actions/workflows/ci.yml">
+    <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/zp-harness/zp/ci.yml?branch=main&amp;style=flat-square&amp;label=CI">
 </a>
 <a href="#">
     <img alt="License" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square">
@@ -14,7 +14,7 @@ English | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-HK.md)
 
 > Note: This is an early-stage project. It may contain various issues, could introduce breaking changes in the future.
 
-[zp](https://github.com/arsfy/zp) is a lightweight, natively rendered, high-performance GUI harness. It adopts a minimalist Agent design philosophy similar to Pi, combined with a project-oriented design approach and Git management inspired by VS Code / Zed.
+[zp](https://github.com/zp-harness/zp) is a lightweight, natively rendered, high-performance GUI harness. It adopts a minimalist Agent design philosophy similar to Pi, combined with a project-oriented design approach and Git management inspired by VS Code / Zed.
 
 *The installation package is about 18–24 MB, and the executable after installation is 30–45 MB.*
 
@@ -32,9 +32,9 @@ Now we have:
 
 ## Installation
 
-Download ZP from the [Releases](https://github.com/arsfy/zp/releases) page.
+Download ZP from the [Releases](https://github.com/zp-harness/zp/releases) page.
 
-- **Stable**: the [latest release](https://github.com/arsfy/zp/releases/latest). Stable versions are tagged `vX.Y.Z`.
+- **Stable**: the [latest release](https://github.com/zp-harness/zp/releases/latest). Stable versions are tagged `vX.Y.Z`.
 - **Preview**: releases marked **Pre-release** on the Releases page, tagged `vX.Y.Z-rc.N`. They get new features first and may be less stable.
 
 ### macOS
@@ -106,7 +106,7 @@ Builds made from source can check for updates but cannot install them, because t
 ### Build and run
 
 ```sh
-git clone https://github.com/arsfy/zp.git
+git clone https://github.com/zp-harness/zp.git
 cd zp
 cargo run --release -p zp-app              # restore the last session
 cargo run --release -p zp-app -- ~/my-app  # open a project

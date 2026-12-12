@@ -102,7 +102,7 @@ class ReleaseTests(unittest.TestCase):
         ]
         downloads = notes.split("#### Downloads\n", 1)[1]
         links = [
-            f"- {label}: [{name}](https://github.com/arsfy/zp/releases/download/v{version}/{name})"
+            f"- {label}: [{name}](https://github.com/zp-harness/zp/releases/download/v{version}/{name})"
             for label, name in expected
         ]
         self.assertEqual(

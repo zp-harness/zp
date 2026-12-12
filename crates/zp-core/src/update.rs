@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio_util::sync::CancellationToken;
 
-pub const REPOSITORY_URL: &str = "https://github.com/arsfy/zp";
-pub const DEFAULT_RELEASES_URL: &str = "https://api.github.com/repos/arsfy/zp/releases";
+pub const REPOSITORY_URL: &str = "https://github.com/zp-harness/zp";
+pub const DEFAULT_RELEASES_URL: &str = "https://api.github.com/repos/zp-harness/zp/releases";
 pub const PUBLIC_KEY: &str = match option_env!("ZP_UPDATE_PUBLIC_KEY") {
     Some(key) => key,
     None => "",

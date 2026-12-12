@@ -27,7 +27,7 @@ def release_version():
 
 
 def release_base_url(version):
-    return f"https://github.com/arsfy/zp/releases/download/v{version}"
+    return f"https://github.com/zp-harness/zp/releases/download/v{version}"
 
 
 def release_packages(version):

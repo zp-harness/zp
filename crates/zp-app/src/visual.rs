@@ -353,11 +353,11 @@ fn update_settings(cx: &mut VisualTestAppContext, root: &std::path::Path, out: &
         version: "0.3.0-rc.10".into(),
         channel: UpdateChannel::Preview,
         notes: "## What's Changed\n* Update channels for stable and preview releases\n* Signed release manifests\n* Faster terminal search".into(),
-        release_url: "https://github.com/arsfy/zp/releases/tag/v0.3.0-rc.10".into(),
+        release_url: "https://github.com/zp-harness/zp/releases/tag/v0.3.0-rc.10".into(),
         asset: Asset {
             name: "ZP.zip".into(),
             kind: PackageKind::MacApp,
-            url: "https://github.com/arsfy/zp/releases/download/v0.3.0-rc.10/ZP.zip".into(),
+            url: "https://github.com/zp-harness/zp/releases/download/v0.3.0-rc.10/ZP.zip".into(),
             size: 42_000_000,
             sha256: "00".repeat(32),
         },

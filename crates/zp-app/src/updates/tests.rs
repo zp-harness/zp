@@ -288,7 +288,7 @@ fn update_dialog_answers_with_keys_and_buttons(cx: &mut TestAppContext) {
 
 #[test]
 fn release_notes_become_a_plain_excerpt() {
-    let notes = "## What's Changed\n* Faster search by @someone in https://github.com/arsfy/zp/pull/7\n- Signed manifests\n\n**Full Changelog**: https://github.com/arsfy/zp/compare/v0.1.0...v0.2.0";
+    let notes = "## What's Changed\n* Faster search by @someone in https://github.com/zp-harness/zp/pull/7\n- Signed manifests\n\n**Full Changelog**: https://github.com/zp-harness/zp/compare/v0.1.0...v0.2.0";
     assert_eq!(
         notes_excerpt(notes, 8).unwrap(),
         "• Faster search\n• Signed manifests"

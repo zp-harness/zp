@@ -456,8 +456,8 @@ mod tests {
         assert_eq!(expand_tabs("no tabs", 4), "no tabs");
         assert_eq!(expand_tabs("\tx", 4), "    x");
         assert_eq!(
-            expand_tabs("arsfy/zp\t1\tfalse\nab\tc", 8),
-            "arsfy/zp        1       false\nab      c"
+            expand_tabs("zp-harness/zp\t1\tfalse\nab\tc", 8),
+            "zp-harness/zp   1       false\nab      c"
         );
         assert_eq!(expand_tabs("a\r\nb\rc\x00\x0b\x7fd", 4), "a\nb\ncd");
     }

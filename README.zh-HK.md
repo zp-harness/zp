@@ -1,10 +1,10 @@
 # ZP
 
-<a href="https://github.com/arsfy/zp/releases/latest">
-    <img alt="Release" src="https://img.shields.io/github/v/release/arsfy/zp?style=flat-square">
+<a href="https://github.com/zp-harness/zp/releases/latest">
+    <img alt="Release" src="https://img.shields.io/github/v/release/zp-harness/zp?style=flat-square">
 </a>
-<a href="https://github.com/arsfy/zp/actions/workflows/ci.yml">
-    <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/arsfy/zp/ci.yml?branch=main&amp;style=flat-square&amp;label=CI">
+<a href="https://github.com/zp-harness/zp/actions/workflows/ci.yml">
+    <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/zp-harness/zp/ci.yml?branch=main&amp;style=flat-square&amp;label=CI">
 </a>
 <a href="#">
     <img alt="License" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square">
@@ -14,7 +14,7 @@
 
 > 注意：本專案仍處於早期開發階段，可能存在各類問題，未來亦可能引入破壞性變更（breaking changes），且目前尚未提供多語言國際化（i18n）支援。
 
-[zp](https://github.com/arsfy/zp) 是一款輕量、原生渲染、高效能的 GUI Agent 客戶端（Harness）。它採用了類似 Pi 的極簡 Agent 設計哲學，並結合了源自 VS Code / Zed 的專案導向設計方式與 Git 管理體驗。
+[zp](https://github.com/zp-harness/zp) 是一款輕量、原生渲染、高效能的 GUI Agent 客戶端（Harness）。它採用了類似 Pi 的極簡 Agent 設計哲學，並結合了源自 VS Code / Zed 的專案導向設計方式與 Git 管理體驗。
 
 *安裝包體積約 18–24 MB，安裝後的可執行檔僅 30–45 MB。*
 
@@ -32,9 +32,9 @@
 
 ## 安裝
 
-從 [Releases](https://github.com/arsfy/zp/releases) 頁面下載 ZP。
+從 [Releases](https://github.com/zp-harness/zp/releases) 頁面下載 ZP。
 
-- **Stable（穩定版）**：[最新發佈版本](https://github.com/arsfy/zp/releases/latest)，標籤格式為 `vX.Y.Z`。
+- **Stable（穩定版）**：[最新發佈版本](https://github.com/zp-harness/zp/releases/latest)，標籤格式為 `vX.Y.Z`。
 - **Preview（預覽版）**：Releases 頁面中標記為 **Pre-release** 的版本，標籤格式為 `vX.Y.Z-rc.N`，會優先提供新功能，但穩定性可能相對較低。
 
 ### macOS
@@ -106,7 +106,7 @@ ZP 啟動後會檢查 GitHub 上的更新，之後每 6 小時檢查一次。你
 ### 建置與執行
 
 ```sh
-git clone https://github.com/arsfy/zp.git
+git clone https://github.com/zp-harness/zp.git
 cd zp
 cargo run --release -p zp-app              # 恢復上次工作階段
 cargo run --release -p zp-app -- ~/my-app  # 打開指定專案
