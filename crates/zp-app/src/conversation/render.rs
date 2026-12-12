@@ -2254,6 +2254,55 @@ impl ConversationView {
         }
     }
 
+    fn render_local_shell(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let colors = &cx.theme().colors;
+        let row = div().flex().gap_2().text_size(px(12.));
+        if let Some(shell) = &self.local_shell {
+            return Some(
+                row.items_center()
+                    .text_color(colors.warning)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("Running !{}", shell.command)),
+                    )
+                    .child(
+                        ghost_button("cancel-shell", "Stop", cx).on_click(cx.listener(
+                            |this, _, _, _| {
+                                if let Some(shell) = &this.local_shell {
+                                    shell.cancel.cancel();
+                                }
+                            },
+                        )),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let output = self.shell_output.as_ref()?;
+        Some(
+            row.text_color(colors.text)
+                .child(
+                    div()
+                        .id("local-shell-output")
+                        .flex_1()
+                        .min_w_0()
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .font_family(cx.theme().metrics.mono_font.clone())
+                        .child(output.clone()),
+                )
+                .child(ghost_button("dismiss-shell", "×", cx).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.shell_output = None;
+                        cx.notify();
+                    },
+                )))
+                .into_any_element(),
+        )
+    }
+
     fn render_composer(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         if self.coding.is_none() {
@@ -2315,6 +2364,7 @@ impl ConversationView {
                 )
         };
 
+        let is_shell = super::composer::shell_command(self.composer.read(cx).as_str()).is_some();
         let action = div()
             .flex()
             .items_center()
@@ -2340,7 +2390,13 @@ impl ConversationView {
                         .bg(colors.accent)
                         .text_color(colors.accent_text)
                         .cursor_pointer()
-                        .child(if self.running { "Queue" } else { "Send" })
+                        .child(if is_shell {
+                            "Run"
+                        } else if self.running {
+                            "Queue"
+                        } else {
+                            "Send"
+                        })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.send(&crate::actions::SendMessage, window, cx)
                         })),
@@ -2439,6 +2495,7 @@ impl ConversationView {
                             ),
                     )
                 })
+                .children(self.render_local_shell(cx))
                 .when_some(self.info.clone(), |this, info| {
                     this.child(
                         div()
@@ -2569,7 +2626,7 @@ impl ConversationView {
                     } else if self.running {
                         "Queue a message… (sent after the current step)"
                     } else {
-                        "Message ZP… (/ commands, $ skills, @ files)"
+                        "Message ZP… (/ commands, $ skills, @ files, ! shell)"
                     })
                     .placeholder_color(gpui::Hsla::from(colors.text_muted))
                     .caret_color(gpui::Hsla::from(colors.text))

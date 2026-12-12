@@ -296,6 +296,9 @@ pub struct ConversationView {
     loading_files: bool,
     /// Images for the next message.
     attachments: Vec<zp_core::attachments::ImageAttachment>,
+    /// Explicit local commands have their own lifecycle, independent of model requests.
+    local_shell: Option<composer::LocalShell>,
+    shell_output: Option<String>,
     /// A note above the composer (command output, attachment problems).
     info: Option<String>,
     /// The provider a message could not be sent to for lack of an API key.
@@ -358,8 +361,9 @@ impl ConversationView {
                 this.reset_model_selection(cx);
                 cx.notify();
             }),
-            // The composer redraws itself; only the completion menu depends on its text.
+            // Highlights and the Run/Send label can change even when the menu stays closed.
             cx.subscribe(&composer, |this, composer, _: &TextChanged, cx| {
+                cx.notify();
                 let text = composer.read(cx).as_str();
                 if this
                     .history_index
@@ -443,6 +447,8 @@ impl ConversationView {
             file_list: None,
             loading_files: false,
             attachments: Vec::new(),
+            local_shell: None,
+            shell_output: None,
             info: None,
             needs_key: None,
             needs_model: false,
@@ -1141,6 +1147,7 @@ impl ConversationView {
 
     /// Cancels the active run or compaction as the project is unloaded.
     pub(crate) fn stop_for_folder_switch(&mut self, cx: &mut Context<Self>) {
+        self.local_shell = None;
         self.abort(cx);
         self.running = false;
         self.compacting = false;
@@ -1360,7 +1367,7 @@ impl ConversationView {
         let attachments = std::mem::take(&mut self.attachments);
         self.composer
             .update(cx, |composer, cx| composer.emplace(text, cx));
-        self.send(&SendMessage, window, cx);
+        self.submit_prompt(window, cx);
         if self.running {
             self.composer
                 .update(cx, |composer, cx| composer.emplace(&draft, cx));
@@ -1634,6 +1641,16 @@ impl ConversationView {
     // ----- actions -------------------------------------------------------------------
 
     fn send(&mut self, _: &SendMessage, window: &mut Window, cx: &mut Context<Self>) {
+        // Only an explicit submit from the primary composer can start a local shell.
+        let raw = self.composer.read(cx).as_str();
+        if let Some(command) = composer::shell_command(raw) {
+            self.run_shell(command.to_owned(), cx);
+            return;
+        }
+        self.submit_prompt(window, cx);
+    }
+
+    fn submit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Enter completes, unless the draft already is the selected command.
         let raw = self.composer.read(cx).as_str().to_owned();
         let draft = raw.trim_end();
@@ -1660,6 +1677,9 @@ impl ConversationView {
         self.info = None;
         self.needs_key = None;
         self.needs_model = false;
+        if self.inline_command(&mut text, window, cx) {
+            return;
+        }
         if let Some(goal) = plan::command_goal(&text) {
             if !self.enable_plan(cx) {
                 return;

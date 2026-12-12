@@ -78,24 +78,43 @@ impl ImageAttachment {
 /// spaces.
 pub fn references(text: &str) -> Vec<String> {
     let mut refs = Vec::new();
-    let mut previous = ' ';
-    for (index, c) in text.char_indices() {
-        if c == '@' && previous.is_whitespace() {
-            let rest = &text[index + 1..];
-            let path = match rest.strip_prefix('"') {
-                Some(quoted) => quoted.find('"').map_or("", |end| &quoted[..end]),
-                None => {
-                    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-                    rest[..end].trim_end_matches([',', '.', ';', ':', ')', '!', '?', '"', '\''])
-                }
-            };
-            if !path.is_empty() && !refs.iter().any(|r| r == path) {
-                refs.push(path.to_owned());
-            }
+    for range in reference_ranges(text) {
+        let raw = &text[range.start + 1..range.end];
+        let path = match raw.strip_prefix('"') {
+            Some(quoted) => quoted.strip_suffix('"').unwrap_or(""),
+            None => raw,
+        };
+        if !path.is_empty() && !refs.iter().any(|r| r == path) {
+            refs.push(path.to_owned());
         }
-        previous = c;
     }
     refs
+}
+
+/// Byte ranges for highlighting references, including an unfinished quoted path.
+pub fn reference_ranges(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut consumed = 0;
+    text.match_indices('@').filter_map(move |(start, _)| {
+        if start < consumed
+            || text[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_whitespace())
+        {
+            return None;
+        }
+        let rest = &text[start + 1..];
+        let len = if let Some(quoted) = rest.strip_prefix('"') {
+            quoted.find('"').map_or(rest.len(), |end| end + 2)
+        } else {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            rest[..end]
+                .trim_end_matches([',', '.', ';', ':', ')', '!', '?', '"', '\''])
+                .len()
+        };
+        consumed = start + 1 + len;
+        Some(start..consumed)
+    })
 }
 
 /// `@path` as typed: quoted when it contains whitespace. A folder ends with `/` and, when

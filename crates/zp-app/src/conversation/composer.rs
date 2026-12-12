@@ -26,11 +26,72 @@ const FILE_LIMIT: usize = 20_000;
 /// Age after which the listed files are read again (in the background) as `@` is typed.
 const FILES_STALE: Duration = Duration::from_secs(15);
 
+/// A slash starts a command at a word boundary, including immediately after CJK
+/// text. Never interpret separators within URLs, file paths or quoted mentions.
+fn slash_commands(text: &str) -> impl DoubleEndedIterator<Item = (Range<usize>, &str)> {
+    text.match_indices('/').filter_map(|(start, _)| {
+        if text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii() && !c.is_whitespace() && !matches!(c, '(' | '[' | ','))
+        {
+            return None;
+        }
+        let rest = &text[start + 1..];
+        let len = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let name = &rest[..len];
+        if name.contains('/') || name.contains('"') {
+            return None;
+        }
+        Some((start..start + 1 + len, name))
+    })
+}
+
+/// Complete only what was typed before the caret. When invoked in the middle
+/// of a word, insert a separator so the selected command remains recognizable.
+fn slash_at(text: &str, caret: usize) -> Option<(Range<usize>, &str, bool)> {
+    let before = text.get(..caret)?;
+    let start = before.rfind('/')?;
+    let query = &before[start + 1..];
+    if query.contains(char::is_whitespace) || reference_at(text, caret).is_some() {
+        return None;
+    }
+    let prefix = before[..start].rsplit(char::is_whitespace).next()?;
+    if prefix.contains(['/', '\\', '@', ':', '.']) {
+        return None;
+    }
+    Some((start..caret, query, !prefix.is_empty()))
+}
+
+fn option_at(text: &str, caret: usize) -> Option<(Range<usize>, &str, &str)> {
+    let before = text.get(..caret)?;
+    let (range, name) = slash_commands(before).next_back()?;
+    let args = &before[range.end..];
+    if !OPTION_COMMANDS.contains(&name)
+        || args.is_empty()
+        || args.contains('\n')
+        || reference_at(text, range.start).is_some()
+    {
+        return None;
+    }
+    Some((range.start..caret, name, args.trim_start()))
+}
+
+pub(super) fn shell_command(text: &str) -> Option<&str> {
+    let command = text.trim_start().strip_prefix('!')?;
+    // Markdown images are ordinary prompts.
+    (!command.starts_with('[')).then_some(command.trim_start())
+}
+
 fn insert_path(draft: &str, range: Range<usize>, path: &str, browse: bool) -> (String, usize) {
+    replace_token(draft, range, &reference(path, browse), !browse)
+}
+
+fn replace_token(draft: &str, range: Range<usize>, token: &str, finish: bool) -> (String, usize) {
     let (before, after) = (&draft[..range.start], &draft[range.end..]);
-    let mut inserted = reference(path, browse);
+    let mut inserted = token.to_owned();
     let mut caret = before.len() + inserted.len();
-    if !browse {
+    if finish {
         if let Some(space) = after.chars().next().filter(|c| c.is_whitespace()) {
             caret += space.len_utf8();
         } else {
@@ -39,6 +100,15 @@ fn insert_path(draft: &str, range: Range<usize>, path: &str, browse: bool) -> (S
         }
     }
     (format!("{before}{inserted}{after}"), caret)
+}
+
+fn remove_command(text: &str, mut range: Range<usize>) -> (String, usize) {
+    if text[..range.start].ends_with(' ') && text[range.end..].starts_with(' ') {
+        range.end += 1;
+    }
+    let mut draft = text.to_owned();
+    draft.replace_range(range.clone(), "");
+    (draft, range.start)
 }
 
 /// A built-in `/` command.
@@ -137,21 +207,6 @@ pub struct CompletionItem {
     pub current: bool,
 }
 
-impl CompletionItem {
-    fn insert(label: String, detail: String, replacement: String) -> Self {
-        let caret = replacement.len();
-        Self {
-            label,
-            detail,
-            action: CompletionAction::Insert {
-                text: replacement,
-                caret,
-            },
-            current: false,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompletionKind {
     Command,
@@ -174,6 +229,17 @@ pub enum WindowCommand {
     Settings,
     Mcp,
     Reload,
+}
+
+pub(super) struct LocalShell {
+    pub command: String,
+    pub cancel: tokio_util::sync::CancellationToken,
+}
+
+impl Drop for LocalShell {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 impl ConversationView {
@@ -300,36 +366,48 @@ impl ConversationView {
         draft: &str,
         cx: &mut Context<Self>,
     ) -> Option<(CompletionKind, Vec<CompletionItem>)> {
-        if let Some(query) = draft.strip_prefix('/')
-            && !query.contains(char::is_whitespace)
-        {
-            let items: Vec<CompletionItem> = self
-                .command_items(cx)
+        if shell_command(draft).is_some() {
+            return None;
+        }
+        let caret = self.composer.read(cx).selected_range().end;
+        // A qualified model ID can itself contain a slash.
+        if let Some((_, name, query)) = option_at(draft, caret) {
+            let items = self.option_items(name, query, cx);
+            if !items.is_empty() {
+                return Some((CompletionKind::Option, items));
+            }
+        }
+        if let Some((range, query, separate)) = slash_at(draft, caret) {
+            let mut commands = self.command_items(cx);
+            commands.sort_by_key(|(name, _, _)| name != query);
+            let items: Vec<_> = commands
                 .into_iter()
                 .filter(|(name, _, _)| {
                     name.starts_with(query) || (query.len() >= 3 && name.contains(query))
                 })
                 .take(MENU_ITEMS)
                 .map(|(name, args, detail)| {
-                    let label = if args.is_empty() {
-                        format!("/{name}")
+                    let mut label = format!("/{name}");
+                    let token = if separate {
+                        format!(" {label}")
                     } else {
-                        format!("/{name} {args}")
+                        label.clone()
                     };
-                    CompletionItem::insert(label, detail, format!("/{name} "))
+                    let (text, caret) = replace_token(draft, range.clone(), &token, true);
+                    if !args.is_empty() {
+                        label.push(' ');
+                        label.push_str(&args);
+                    }
+                    CompletionItem {
+                        label,
+                        detail,
+                        action: CompletionAction::Insert { text, caret },
+                        current: false,
+                    }
                 })
                 .collect();
             return (!items.is_empty()).then_some((CompletionKind::Command, items));
         }
-        if let Some((name, query)) = draft
-            .strip_prefix('/')
-            .and_then(|command| command.split_once(char::is_whitespace))
-            && OPTION_COMMANDS.contains(&name)
-        {
-            let items = self.option_items(name, query.trim(), cx);
-            return (!items.is_empty()).then_some((CompletionKind::Option, items));
-        }
-        let caret = self.composer.read(cx).selected_range().end;
         if let Some((range, query)) = skill_reference_at(draft, caret) {
             let resources = self.coding.as_ref()?.resources();
             let (before, after) = (&draft[..range.start], &draft[range.end..]);
@@ -489,7 +567,6 @@ impl ConversationView {
         true
     }
 
-    /// Only complete command names and resolvable skill references are special.
     /// Sent messages use the skills actually loaded for that turn.
     pub(crate) fn prompt_highlights(
         &self,
@@ -497,47 +574,61 @@ impl ConversationView {
         sent_skills: Option<&[String]>,
         cx: &App,
     ) -> Vec<(Range<usize>, gpui::HighlightStyle)> {
-        let trimmed = text.trim_start();
-        if !trimmed.starts_with('/') && !text.contains('$') {
+        if !text.contains(['/', '@', '$', '!']) {
             return Vec::new();
         }
-        let style = gpui::HighlightStyle {
-            color: Some(cx.theme().colors.accent.into()),
+        let colors = &cx.theme().colors;
+        let style = |color: gpui::Rgba| gpui::HighlightStyle {
+            color: Some(color.into()),
             ..Default::default()
         };
+        if sent_skills.is_none() && shell_command(text).is_some() {
+            return vec![(
+                text.len() - text.trim_start().len()..text.len(),
+                style(colors.warning),
+            )];
+        }
         let resources = self
             .coding
             .as_ref()
             .filter(|_| sent_skills.is_none())
-            .map(|coding| coding.resources());
+            .map(|c| c.resources());
         let mut highlights = Vec::new();
-        if sent_skills.is_none()
-            && let Some(command) = trimmed.split_whitespace().next()
-            && let Some(name) = command.strip_prefix('/')
-            && (BUILTIN_COMMANDS.iter().any(|cmd| cmd.name == name)
-                || resources
-                    .as_ref()
-                    .is_some_and(|r| match name.strip_prefix("skill:") {
-                        Some(skill) => r.skill(skill).is_some(),
-                        None => r.template(name).is_some(),
-                    }))
-        {
-            let start = text.len() - trimmed.len();
-            highlights.push((start..start + command.len(), style));
+        if sent_skills.is_none() {
+            for range in zp_core::attachments::reference_ranges(text) {
+                highlights.push((range, style(colors.success)));
+            }
+            for (range, name) in slash_commands(text) {
+                if BUILTIN_COMMANDS.iter().any(|cmd| cmd.name == name)
+                    || resources
+                        .as_ref()
+                        .is_some_and(|r| match name.strip_prefix("skill:") {
+                            Some(skill) => r.skill(skill).is_some(),
+                            None => r.template(name).is_some(),
+                        })
+                {
+                    highlights.push((range, style(colors.accent)));
+                }
+            }
         }
         for (range, name) in skill_references(text) {
             let loaded = match sent_skills {
                 Some(names) => names.iter().any(|n| n == name),
                 None => resources.as_ref().is_some_and(|r| r.skill(name).is_some()),
             };
-            if loaded
-                && highlights
-                    .last()
-                    .is_none_or(|(previous, _)| previous.end <= range.start)
-            {
-                highlights.push((range, style));
+            if loaded {
+                highlights.push((range, style(colors.accent)));
             }
         }
+        highlights.sort_by_key(|(range, _)| range.start);
+        let mut end = 0;
+        highlights.retain(|(range, _)| {
+            if range.start < end {
+                return false;
+            }
+            end = range.end;
+            true
+        });
         highlights
     }
 
@@ -664,8 +755,16 @@ impl ConversationView {
                 insert_path(self.composer.read(cx).as_str(), range, &item.label, browse)
             }
             action => {
-                self.composer
-                    .update(cx, |composer, cx| composer.emplace("", cx));
+                self.composer.update(cx, |composer, cx| {
+                    let draft = composer.as_str();
+                    let Some((range, _, _)) = option_at(draft, composer.selected_range().end)
+                    else {
+                        return;
+                    };
+                    let (text, caret) = remove_command(draft, range);
+                    composer.emplace(&text, cx);
+                    composer.move_to(caret, cx);
+                });
                 self.info = None;
                 match action {
                     CompletionAction::Model(id) => self.select_model_id(&id, window, cx),
@@ -721,6 +820,120 @@ impl ConversationView {
 
     // ----- commands ----------------------------------------------------------------
 
+    pub(super) fn run_shell(&mut self, command: String, cx: &mut Context<Self>) {
+        use zp_agent::{AgentTool as _, ToolContext};
+        if command.trim().is_empty() || self.local_shell.is_some() {
+            return;
+        }
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let context = ToolContext::detached("composer", cancel.clone());
+        self.local_shell = Some(LocalShell {
+            command: command.clone(),
+            cancel,
+        });
+        self.shell_output = None;
+        self.completion = None;
+        self.composer.update(cx, |input, cx| input.emplace("", cx));
+        let root = self.root.clone();
+        let task = crate::gpui_tokio::Tokio::spawn(cx, async move {
+            let tool = zp_tools::BashTool::new(root);
+            tool.execute(serde_json::json!({"command": command}), context)
+                .await
+        });
+        cx.spawn(async move |this, cx| {
+            let output = match task.await {
+                Ok(Ok(result)) => result
+                    .content
+                    .iter()
+                    .filter_map(|c| c.as_text())
+                    .collect::<String>(),
+                Ok(Err(error)) => format!("{error:#}"),
+                Err(error) => error.to_string(),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let Some(shell) = this.local_shell.take() else {
+                    return;
+                };
+                this.shell_output = Some(format!("!{}\n{output}", shell.command));
+                this.invalidate_files();
+                cx.emit(ConversationEvent::FilesChanged);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Handle a command embedded in a draft. Local actions leave the surrounding
+    /// message in the composer. Prompt commands keep it in the outgoing text.
+    pub(super) fn inline_command(
+        &mut self,
+        text: &mut String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !text.contains('/') {
+            return false;
+        }
+        let Some(coding) = self.coding.as_ref() else {
+            return false;
+        };
+        let resources = coding.resources();
+        let files: Vec<_> = zp_core::attachments::reference_ranges(text).collect();
+        let Some((range, name)) = slash_commands(text).find(|(range, name)| {
+            !files.iter().any(|file| file.contains(&range.start))
+                && (BUILTIN_COMMANDS.iter().any(|cmd| cmd.name == *name)
+                    || resources.template(name).is_some()
+                    || name
+                        .strip_prefix("skill:")
+                        .is_some_and(|skill| resources.skill(skill).is_some()))
+        }) else {
+            return false;
+        };
+        if range.start == 0 {
+            return false;
+        }
+        if let Some(skill) = name
+            .strip_prefix("skill:")
+            .filter(|s| resources.skill(s).is_some())
+        {
+            let replacement = format!("${skill}");
+            text.replace_range(range, &replacement);
+            return false;
+        }
+        if let Some(template) = resources.template(name) {
+            let args = zp_core::resources::parse_command_args(text[range.end..].trim());
+            let body = zp_core::resources::substitute_args(&template.body, &args);
+            *text = format!("{}{body}", &text[..range.start]);
+            return false;
+        }
+        if name == "plan" {
+            if !self.enable_plan(cx) {
+                return true;
+            }
+            *text = remove_command(text, range).0;
+            return false;
+        }
+        if OPTION_COMMANDS.contains(&name) {
+            let (draft, caret) = replace_token(text, range.clone(), &text[range], true);
+            self.composer.update(cx, |input, cx| {
+                input.emplace(&draft, cx);
+                input.move_to(caret, cx);
+            });
+            self.update_completion(cx);
+            return true;
+        }
+        if !self.running && self.run_builtin(&text[range.clone()], window, cx) {
+            let (draft, caret) = remove_command(text, range);
+            self.composer.update(cx, |input, cx| {
+                input.emplace(&draft, cx);
+                input.move_to(caret, cx);
+            });
+            return true;
+        }
+        false
+    }
+
     /// Runs `input` if it is a built-in command; returns whether it was one.
     pub(super) fn run_builtin(
         &mut self,
@@ -761,7 +974,7 @@ impl ConversationView {
                     lines.push(format!("Templates and skills: {}", names.join(", ")));
                 }
                 lines.push(
-                    "Type $ to reference a skill, @ to attach a file, or paste or drop images."
+                    "Type $ for a skill, @ for a file or folder, or start with ! to run a local shell command."
                         .into(),
                 );
                 self.info = Some(lines.join("\n"));
@@ -929,6 +1142,11 @@ impl ConversationView {
     }
 
     // ----- compaction --------------------------------------------------------------
+
+    #[cfg(test)]
+    pub(crate) fn shell_result(&self) -> Option<&str> {
+        self.shell_output.as_deref()
+    }
 
     /// The note above the composer (tests).
     #[cfg(test)]

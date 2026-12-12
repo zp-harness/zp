@@ -78,12 +78,27 @@ fn commands_templates_and_skills(cx: &mut TestAppContext) {
         assert_eq!(highlighted("/plan 检查 $release。"), ["/plan", "$release"]);
         assert_eq!(highlighted("/review api"), ["/review"]);
         assert_eq!(highlighted("/skill:release now"), ["/skill:release"]);
+        assert_eq!(highlighted("x /plan"), ["/plan"]);
+        assert_eq!(highlighted("检查/help"), ["/help"]);
+        assert_eq!(
+            highlighted("see @src/ $release /plan @\"my docs/a.txt\""),
+            ["@src/", "$release", "/plan", "@\"my docs/a.txt\""]
+        );
+        assert_eq!(
+            highlighted("!echo $release /plan"),
+            ["!echo $release /plan"]
+        );
+        assert_eq!(
+            highlighted("see @\"a /plan folder\""),
+            ["@\"a /plan folder\""]
+        );
         for plain in [
             "/re",
             "/reviewed",
             "/path/to/file",
             "/ plan",
-            "x /plan",
+            "https://example.org/plan",
+            "src/plan",
             "$rele",
             "$release.md",
             "$unknown",
@@ -234,6 +249,8 @@ fn option_commands_choose_in_the_completion_menu(cx: &mut TestAppContext) {
     send(window, "/model", cx);
     assert_eq!(conversation.read_with(cx, |v, cx| v.draft(cx)), "/model ");
     assert_eq!(labels(cx).len(), 2);
+    set_draft(window, "/model faux-b/faux", cx);
+    assert_eq!(labels(cx), ["faux-b/faux-1"]);
     set_draft(window, "/model faux-b", cx);
     assert_eq!(labels(cx), ["faux-b/faux-1"]);
     cx.dispatch_action(window.into(), crate::actions::AcceptCompletion);
@@ -962,4 +979,83 @@ fn at_completion_selects_folders_and_browses_parent_paths(cx: &mut TestAppContex
     set_draft(window, "@main", cx);
     wait_until(cx, |cx| labels(cx).is_some());
     assert_eq!(labels(cx).unwrap(), ["src/main.rs"]);
+}
+
+#[gpui::test]
+fn inline_commands_keep_the_surrounding_draft(cx: &mut TestAppContext) {
+    let faux = FauxProvider::default();
+    faux.push(FauxResponse::text("done"));
+    let data = setup_models(cx, &[&faux], false);
+    write(
+        data.path().join("prompts/review.md"),
+        "Review $1 carefully.",
+    );
+    let (_dir, project) = project_dir();
+    let window = open(cx, &project);
+    let conversation = active(window, cx);
+    let draft = |cx: &mut TestAppContext| conversation.read_with(cx, |v, cx| v.draft(cx));
+    set_draft(window, "checkthis", cx);
+    conversation.update(cx, |view, cx| {
+        view.composer_input()
+            .update(cx, |input, cx| input.move_to(5, cx));
+    });
+    cx.simulate_input(window.into(), "/hel");
+    cx.run_until_parked();
+    cx.dispatch_action(window.into(), crate::actions::AcceptCompletion);
+    cx.run_until_parked();
+    assert_eq!(draft(cx), "check /help this");
+    for plain in ["https://example.org/plan", "@src/plan", "!echo /plan"] {
+        set_draft(window, plain, cx);
+        assert!(
+            conversation.read_with(cx, |v, _| v.completion().is_none()),
+            "{plain}"
+        );
+    }
+    set_draft(window, "check  this", cx);
+    conversation.update(cx, |view, cx| {
+        view.composer_input()
+            .update(cx, |input, cx| input.move_to(6, cx));
+    });
+    cx.simulate_input(window.into(), "/thin");
+    cx.run_until_parked();
+    cx.dispatch_action(window.into(), crate::actions::AcceptCompletion);
+    cx.run_until_parked();
+    assert_eq!(draft(cx), "check /thinking this");
+    cx.dispatch_action(window.into(), crate::actions::SendMessage);
+    cx.run_until_parked();
+    assert_eq!(draft(cx), "check this");
+    send(window, "待办 /help", cx);
+    assert_eq!(draft(cx).trim(), "待办");
+    assert!(conversation.read_with(cx, |v, _| v.info_text().is_some()));
+    assert!(faux.requests().is_empty());
+    send(window, "please /review parser", cx);
+    idle(&conversation, 2, cx);
+    assert_eq!(
+        text_of(&last_prompt(&faux)),
+        "please Review parser carefully."
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn composer_shell_runs_locally_in_project(cx: &mut TestAppContext) {
+    let faux = FauxProvider::default();
+    let _data = setup_models(cx, &[&faux], false);
+    let (_dir, project) = project_dir();
+    write(project.join("local.txt"), "local command output");
+    let window = open(cx, &project);
+    let conversation = active(window, cx);
+    send(window, "!cat local.txt; echo; echo \"$SHELL\"; exit 7", cx);
+    wait_until(cx, |cx| {
+        conversation.read_with(cx, |v, _| v.shell_result().is_some())
+    });
+    conversation.read_with(cx, |view, cx| {
+        let output = view.shell_result().unwrap();
+        assert!(output.contains("local command output"), "{output}");
+        assert!(output.contains(&zp_tools::Shell::detect().program.display().to_string()));
+        assert!(output.contains("exited with code 7"));
+        assert!(view.draft(cx).is_empty());
+        assert!(view.transcript().is_empty());
+    });
+    assert!(faux.requests().is_empty());
 }
