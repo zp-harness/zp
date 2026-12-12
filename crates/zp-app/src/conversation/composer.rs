@@ -1148,7 +1148,7 @@ impl ConversationView {
 
     // ----- compaction --------------------------------------------------------------
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn shell_result(&self) -> Option<&str> {
         self.shell_output.as_deref()
     }
