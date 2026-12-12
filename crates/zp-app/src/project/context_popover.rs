@@ -87,10 +87,6 @@ impl ProjectWindow {
         let colors = cx.theme().colors.clone();
         let is_dark = cx.theme().is_dark;
 
-        let system_color = rgb(if is_dark { 0x9b6dff } else { 0x7c4dff });
-        let chat_color = rgb(if is_dark { 0x4b8bff } else { 0x2f6feb });
-        let files_color = rgb(if is_dark { 0x36b599 } else { 0x1a9e7c });
-        let latest_color = rgb(if is_dark { 0xe8883c } else { 0xd97324 });
         let track_color = if is_dark {
             rgb(0x2d323e)
         } else {
@@ -122,6 +118,8 @@ impl ProjectWindow {
             .id("context-details-popover")
             .debug_selector(|| "context-details-popover".into())
             .w(px(POPOVER_WIDTH))
+            .max_h((window.viewport_size().height - px(56.)).max(px(120.)))
+            .overflow_y_scroll()
             .bg(colors.surface)
             .border_1()
             .border_color(colors.border)
@@ -151,15 +149,7 @@ impl ProjectWindow {
             })
             .child(render_header(&window_badge, status_dot, &colors))
             .child(divider(colors.border))
-            .child(render_composition(
-                details,
-                system_color,
-                chat_color,
-                files_color,
-                latest_color,
-                track_color,
-                &colors,
-            ))
+            .child(render_composition(details, is_dark, track_color, &colors))
             .child(divider(colors.border))
             .child(render_cache_performance(details, hit_color, &colors))
             .child(divider(colors.border))
@@ -245,67 +235,88 @@ fn render_header(window_badge: &str, status_dot: Rgba, colors: &crate::theme::Th
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(super) fn compaction_label(limit: Option<u64>, window: u64, used: u64) -> String {
+    let Some(limit) = limit.filter(|_| window > 0) else {
+        return "Auto-compaction off".into();
+    };
+    let remaining = if used > limit {
+        "over threshold".to_owned()
+    } else {
+        format!("{} tokens left", format_commas(limit - used))
+    };
+    format!(
+        "Auto-compact above {} ({:.1}%) · {remaining}",
+        format_commas(limit),
+        limit as f64 * 100.0 / window as f64
+    )
+}
+
 fn render_composition(
     details: &ContextCacheDetails,
-    system_color: Rgba,
-    chat_color: Rgba,
-    files_color: Rgba,
-    latest_color: Rgba,
+    dark: bool,
     track_color: Rgba,
     colors: &crate::theme::ThemeColors,
 ) -> Div {
-    let active_segments: Vec<(u64, Rgba)> = if details.context_window == 0 {
-        Vec::new()
-    } else {
-        [
-            (details.system_tokens, system_color),
-            (details.chat_history_tokens, chat_color),
-            (details.files_and_code_tokens, files_color),
-            (details.latest_response_tokens, latest_color),
-        ]
-        .into_iter()
-        .filter(|(tokens, _)| *tokens > 0)
-        .collect()
-    };
-    let segment_count = active_segments.len();
-    let full_bar = details.available_tokens == 0 && details.used_tokens > 0;
-    let segments = active_segments
-        .into_iter()
-        .enumerate()
-        .map(|(index, (tokens, color))| {
-            let fraction = details.fraction_of_window(tokens);
+    let tint = |night, day| rgb(if dark { night } else { day });
+    let buckets = [
+        ("System", details.system_tokens, tint(0x9b6dff, 0x7c4dff)),
+        (
+            "Chat History",
+            details.chat_history_tokens,
+            tint(0x4b8bff, 0x2f6feb),
+        ),
+        (
+            "Files & Code",
+            details.files_and_code_tokens,
+            tint(0x36b599, 0x1a9e7c),
+        ),
+        (
+            "Latest Response",
+            details.latest_response_tokens,
+            tint(0xe8883c, 0xd97324),
+        ),
+        ("Skills", details.skills_tokens, tint(0x40cde3, 0x0088a4)),
+        ("MCP", details.mcp_tokens, tint(0xf17fa7, 0xc03870)),
+        ("Hooks", details.hooks_tokens, tint(0xb6d868, 0x779829)),
+        ("Rules", details.rules_tokens, tint(0xe7be5b, 0xbe8a12)),
+        ("Available", details.available_tokens, track_color),
+    ];
+    let mut offset = 0u64;
+    let segments = buckets
+        .iter()
+        .filter(|(_, tokens, _)| *tokens > 0)
+        .map(|(_, tokens, color)| {
+            let start = details.fraction_of_window(offset);
+            offset = offset.saturating_add(*tokens);
+            let end = details.fraction_of_window(offset);
             gpui::div()
+                .absolute()
                 .h_full()
-                .w(relative(fraction))
-                .min_w(px(3.))
-                .bg(color)
-                // GPUI overflow_hidden clips to the bounding rectangle rather than rounded corners,
-                // so edge segments carry the track's outer corner radius directly.
-                .when(index == 0, |this| this.rounded_l(px(4.)))
-                .when(index + 1 == segment_count && full_bar, |this| {
-                    this.rounded_r(px(4.))
-                })
+                .left(relative(start))
+                .w(relative(end - start))
+                .bg(*color)
+                .when(start == 0., |this| this.rounded_l(px(4.)))
+                .when(end == 1., |this| this.rounded_r(px(4.)))
         });
-
-    let legend_item = |label: &str, tokens: u64, color: Rgba, suffix: &str| -> Div {
-        let pct = details.percent_of_window(tokens);
+    let legend = buckets.iter().map(|(label, tokens, color)| {
+        let pct = details.percent_of_window(*tokens);
+        let share = if *tokens > 0 && pct < 0.1 {
+            "<0.1%".to_string()
+        } else {
+            format!("{pct:.1}%")
+        };
         gpui::div()
+            .w(relative(0.5))
             .flex()
             .items_center()
             .gap_1p5()
-            .child(gpui::div().size(px(7.)).rounded_full().bg(color))
-            .child(
-                gpui::div()
-                    .text_size(px(11.5))
-                    .text_color(colors.text_muted)
-                    .child(format!(
-                        "{label}: {}{} ({pct:.1}%)",
-                        format_tokens(tokens),
-                        suffix
-                    )),
-            )
-    };
-
+            .text_size(px(11.5))
+            .text_color(colors.text_muted)
+            .child(gpui::div().size(px(7.)).rounded_full().bg(*color))
+            .child(format!("{label}  {} ({share})", format_tokens(*tokens)))
+    });
+    let threshold = details.compaction_threshold;
+    let over = threshold.is_some_and(|limit| details.used_tokens > limit);
     gpui::div()
         .flex()
         .flex_col()
@@ -337,52 +348,48 @@ fn render_composition(
         )
         .child(
             gpui::div()
+                .relative()
                 .w_full()
                 .h(px(10.))
                 .rounded(px(4.))
                 .bg(track_color)
-                .overflow_hidden()
-                .flex()
-                .flex_row()
-                .gap(px(1.))
-                .children(segments),
+                .children(segments)
+                .when_some(threshold, |bar, limit| {
+                    bar.child(
+                        gpui::div()
+                            .debug_selector(|| "context-compaction-marker".into())
+                            .absolute()
+                            .top(px(-2.))
+                            .h(px(14.))
+                            .w(px(2.))
+                            .left(relative(details.fraction_of_window(limit)))
+                            .ml(px(-1.))
+                            .bg(colors.text),
+                    )
+                }),
         )
         .child(
             gpui::div()
-                .flex()
-                .flex_wrap()
-                .gap_x_4()
-                .gap_y_1p5()
-                .child(legend_item(
-                    "System",
-                    details.system_tokens,
-                    system_color,
-                    "",
-                ))
-                .child(legend_item(
-                    "Chat History",
-                    details.chat_history_tokens,
-                    chat_color,
-                    "",
-                ))
-                .child(legend_item(
-                    "Files & Code",
-                    details.files_and_code_tokens,
-                    files_color,
-                    "",
-                ))
-                .child(legend_item(
-                    "Latest Response",
-                    details.latest_response_tokens,
-                    latest_color,
-                    "",
-                ))
-                .child(legend_item(
-                    "Available",
-                    details.available_tokens,
-                    track_color,
-                    " tokens",
+                .text_size(px(11.5))
+                .text_color(if over {
+                    colors.warning
+                } else {
+                    colors.text_muted
+                })
+                .child(compaction_label(
+                    threshold,
+                    details.context_window,
+                    details.used_tokens,
                 )),
+        )
+        .child(gpui::div().flex().flex_wrap().gap_y_1().children(legend))
+        .child(
+            gpui::div()
+                .text_size(px(11.))
+                .text_color(colors.text_muted)
+                .child(
+                    "Window shares are estimates. Hooks cover environment and permission updates.",
+                ),
         )
 }
 
@@ -566,6 +573,20 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    #[test]
+    fn compaction_label_respects_the_exact_limit_and_disabled_sessions() {
+        assert_eq!(
+            compaction_label(None, 128_000, 90_000),
+            "Auto-compaction off"
+        );
+        assert!(
+            compaction_label(Some(111_616), 128_000, 100_000)
+                .contains("111,616 (87.2%) · 11,616 tokens left")
+        );
+        assert!(compaction_label(Some(111_616), 128_000, 111_616).ends_with("0 tokens left"));
+        assert!(compaction_label(Some(111_616), 128_000, 111_617).ends_with("over threshold"));
+    }
 
     #[gpui::test]
     fn popover_transition_animates_open_and_close(cx: &mut TestAppContext) {

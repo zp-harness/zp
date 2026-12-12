@@ -490,7 +490,18 @@ impl Transcript {
                     changes.dirty.insert(*row);
                 }
             }
-            AgentEvent::MessageEnd { message } => self.finish_message(message, timing, changes),
+            AgentEvent::MessageEnd { message } => {
+                // Between provider measurements the compactor counts trailing
+                // tool results, user prompts and injected context updates.
+                if message
+                    .as_assistant()
+                    .is_none_or(|reply| reply.usage.total_input() == 0)
+                {
+                    self.usage.last_context_tokens += zp_core::compaction::estimate_tokens(message);
+                    changes.usage = true;
+                }
+                self.finish_message(message, timing, changes);
+            }
             AgentEvent::ToolExecutionStart { tool_call_id, .. } => {
                 self.tools.insert(
                     tool_call_id.clone(),

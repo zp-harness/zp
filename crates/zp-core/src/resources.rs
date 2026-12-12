@@ -304,10 +304,8 @@ pub fn skill_references(input: &str) -> impl Iterator<Item = (Range<usize>, &str
     })
 }
 
-/// Recover a compact prompt from the leading blocks added by `Resources::expand`.
-/// Inline references keep their positions. A slash invocation has no remaining
-/// reference, so restore it as `$name` before the arguments.
-pub fn display_skill_prompt(mut text: &str) -> (Vec<String>, String) {
+/// Separate the skill instructions from the remaining prompt without reloading files.
+pub fn split_skill_blocks(mut text: &str) -> (Vec<String>, &str) {
     let mut names = Vec::new();
     while let Some(header) = text.strip_prefix("<skill name=\"") {
         let Some((name, location)) = header.split_once("\" location=\"") else {
@@ -329,6 +327,14 @@ pub fn display_skill_prompt(mut text: &str) -> (Vec<String>, String) {
         };
         names.push(name.to_owned());
     }
+    (names, text)
+}
+
+/// Recover a compact prompt from the leading blocks added by `Resources::expand`.
+/// Inline references keep their positions. A slash invocation has no remaining
+/// reference, so restore it as `$name` before the arguments.
+pub fn display_skill_prompt(text: &str) -> (Vec<String>, String) {
+    let (names, text) = split_skill_blocks(text);
     if names.is_empty() {
         return (names, text.to_owned());
     }

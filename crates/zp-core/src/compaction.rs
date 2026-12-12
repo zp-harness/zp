@@ -222,11 +222,19 @@ pub(crate) fn request_overhead(system_prompt: Option<&str>, tools: &[Tool]) -> u
             .sum::<u64>()
 }
 
+impl CompactionSettings {
+    /// Auto-compaction runs before a request when its context exceeds this limit.
+    pub fn threshold(&self, context_window: u64) -> Option<u64> {
+        (self.enabled && context_window > 0)
+            .then(|| context_window.saturating_sub(self.reserve_tokens))
+    }
+}
+
 /// Whether a context of `tokens` should be compacted for a window of `context_window`.
 pub fn should_compact(tokens: u64, context_window: u64, settings: &CompactionSettings) -> bool {
-    settings.enabled
-        && context_window > 0
-        && tokens > context_window.saturating_sub(settings.reserve_tokens)
+    settings
+        .threshold(context_window)
+        .is_some_and(|limit| tokens > limit)
 }
 
 /// Whether a failed response means the request did not fit the context window.
@@ -791,6 +799,19 @@ mod tests {
         messages.push(unreported.into());
         assert_eq!(context_tokens(&messages), 1010 + 20);
         let s = CompactionSettings::default();
+        assert_eq!(s.threshold(128_000), Some(111_616));
+        assert!(!should_compact(111_616, 128_000, &s));
+        assert!(should_compact(111_617, 128_000, &s));
+        assert_eq!(s.threshold(0), None);
+        assert_eq!(s.threshold(8_192), Some(0));
+        assert_eq!(
+            CompactionSettings {
+                enabled: false,
+                ..s
+            }
+            .threshold(128_000),
+            None
+        );
         assert!(!should_compact(100_000, 128_000, &s));
         assert!(should_compact(120_000, 128_000, &s));
         assert!(!should_compact(120_000, 0, &s));

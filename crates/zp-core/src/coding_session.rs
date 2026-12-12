@@ -1388,6 +1388,11 @@ impl CodingSession {
         )
     }
 
+    /// Effective automatic compaction limit for this session and model.
+    pub fn compaction_threshold(&self, context_window: u64) -> Option<u64> {
+        self.compaction.settings.threshold(context_window)
+    }
+
     /// Whether the current transcript is near the model's limit. Runs compact by
     /// themselves before a request; this is for showing it (and for tests).
     pub fn needs_compaction(&self) -> bool {

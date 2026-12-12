@@ -1338,6 +1338,10 @@ fn clicking_status_context_opens_upward_context_and_cache_popover(cx: &mut TestA
             + details.chat_history_tokens
             + details.files_and_code_tokens
             + details.latest_response_tokens
+            + details.skills_tokens
+            + details.mcp_tokens
+            + details.hooks_tokens
+            + details.rules_tokens
             + details.available_tokens,
         details.context_window
     );
@@ -1352,6 +1356,9 @@ fn clicking_status_context_opens_upward_context_and_cache_popover(cx: &mut TestA
     visual.executor().advance_clock(Duration::from_millis(200));
     visual.run_until_parked();
 
+    assert!(details.rules_tokens > 0);
+    assert!(details.compaction_threshold.is_some());
+    assert!(visual.debug_bounds("context-compaction-marker").is_some());
     let popover = visual
         .debug_bounds("context-details-popover")
         .expect("context-details-popover opens on click");
