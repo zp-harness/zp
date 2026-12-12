@@ -508,7 +508,7 @@ fn render_totals_and_cost(
                     gpui::div()
                         .text_size(px(12.))
                         .text_color(colors.text)
-                        .child(format!("Total: {}", format_tokens(details.total_tokens))),
+                        .child(format!("{}", format_tokens(details.total_tokens))),
                 )
                 .child(
                     gpui::div()
