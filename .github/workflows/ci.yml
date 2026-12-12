@@ -37,10 +37,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            bubblewrap build-essential pkg-config \
+            bubblewrap apparmor-profiles build-essential pkg-config \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev \
             libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-xinput-dev \
             libegl1-mesa-dev libgles2-mesa-dev libglib2.0-dev libfontconfig-dev libdbus-1-dev
+      - name: Configure and verify Bubblewrap
+        if: runner.os == 'Linux'
+        run: |
+          # Ubuntu restricts unprivileged user namespaces. Load the packaged
+          # policy for bwrap only, leaving the runner-wide restriction enabled.
+          if grep -qsx 1 /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
+            sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          fi
+          bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session \
+            --ro-bind / / --dev /dev --proc /proc --unshare-net -- /bin/true
       - run: cargo clippy --workspace --all-targets
       - name: Test approval rules and command sandbox
         run: cargo test --locked --workspace --test permissions --test sandbox
