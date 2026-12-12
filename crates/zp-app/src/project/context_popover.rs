@@ -267,23 +267,36 @@ fn render_composition(
                 .when(start == 0., |this| this.rounded_l(px(4.)))
                 .when(end == 1., |this| this.rounded_r(px(4.)))
         });
-    let legend = buckets.iter().map(|(label, tokens, color)| {
-        let pct = details.percent_of_window(*tokens);
-        let share = if *tokens > 0 && pct < 0.1 {
-            "<0.1%".to_string()
-        } else {
-            format!("{pct:.1}%")
-        };
-        gpui::div()
-            .w(relative(0.5))
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .text_size(px(11.5))
-            .text_color(colors.text_muted)
-            .child(gpui::div().size(px(7.)).rounded_full().bg(*color))
-            .child(format!("{label}  {} ({share})", format_tokens(*tokens)))
-    });
+    let legend = buckets
+        .iter()
+        .enumerate()
+        .map(|(index, (label, tokens, color))| {
+            let pct = details.percent_of_window(*tokens);
+            let share = if *tokens > 0 && pct < 0.1 {
+                "<0.1%".to_string()
+            } else {
+                format!("{pct:.1}%")
+            };
+            gpui::div()
+                .w(relative(0.5))
+                .when(index % 2 == 0, |item| item.pr_2())
+                .when(index % 2 == 1, |item| item.pl_2())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_1p5()
+                .text_size(px(11.5))
+                .text_color(colors.text_muted)
+                .child(
+                    gpui::div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(gpui::div().size(px(7.)).rounded_full().bg(*color))
+                        .child(*label),
+                )
+                .child(format!("{} ({share})", format_tokens(*tokens)))
+        });
     let threshold = details.compaction_threshold;
     let over = threshold.is_some_and(|limit| details.used_tokens > limit);
     gpui::div()
