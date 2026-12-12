@@ -235,7 +235,7 @@ fn render_header(window_badge: &str, status_dot: Rgba, colors: &crate::theme::Th
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn compaction_label(limit: Option<u64>, window: u64, used: u64) -> String {
+fn compaction_label(limit: Option<u64>, window: u64, used: u64) -> String {
     let Some(limit) = limit.filter(|_| window > 0) else {
         return "Auto-compaction off".into();
     };

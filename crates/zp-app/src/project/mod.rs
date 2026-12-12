@@ -1051,11 +1051,7 @@ impl ProjectWindow {
                     })
                     .flatten();
                 let active_button = self.context_popover.is_open() && details.is_some();
-                let threshold = status.compaction_threshold;
-                let over = threshold.is_some_and(|limit| usage.last_context_tokens > limit);
-                let color = if over {
-                    colors.warning
-                } else if active_button {
+                let color = if active_button {
                     colors.text
                 } else {
                     colors.text_muted
@@ -1075,43 +1071,7 @@ impl ProjectWindow {
                         .cursor_pointer()
                         .when(active_button, |this| this.bg(colors.surface_hover))
                         .hover(move |s| s.bg(colors.surface_hover))
-                        .tooltip(crate::ui::tooltip(format!(
-                            "Context & Cache Details · {}",
-                            context_popover::compaction_label(
-                                threshold,
-                                model.context_window,
-                                usage.last_context_tokens
-                            )
-                        )))
-                        .when_some(threshold, |button, limit| {
-                            let fraction = |n: u64| {
-                                gpui::relative((n as f32 / model.context_window as f32).min(1.))
-                            };
-                            button.child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .right_0()
-                                    .bottom_0()
-                                    .h(px(2.))
-                                    .bg(colors.border)
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(fraction(usage.last_context_tokens))
-                                            .bg(if over { colors.warning } else { colors.accent }),
-                                    )
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left(fraction(limit))
-                                            .top(px(-2.))
-                                            .h(px(4.))
-                                            .w(px(2.))
-                                            .bg(colors.text),
-                                    ),
-                            )
-                        })
+                        .tooltip(crate::ui::tooltip("Context & Cache Details"))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_context_popover(cx)))
                         .child(
                             div().absolute().inset_0().child(

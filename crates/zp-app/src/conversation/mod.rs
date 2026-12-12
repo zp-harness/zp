@@ -154,7 +154,6 @@ pub struct ConversationStatus {
     #[cfg_attr(not(test), allow(dead_code))]
     pub thinking: ThinkingLevel,
     pub usage: UsageTotals,
-    pub compaction_threshold: Option<u64>,
     /// Cached input fraction of the most recent main-model request.
     pub cache_read_rate: Option<f64>,
     pub running: bool,
@@ -1453,11 +1452,6 @@ impl ConversationView {
             }
         }
         ConversationStatus {
-            compaction_threshold: model.as_ref().and_then(|model| {
-                self.coding
-                    .as_ref()?
-                    .compaction_threshold(model.context_window)
-            }),
             model,
             thinking: agent.map_or(ThinkingLevel::Off, |agent| agent.thinking_level()),
             usage,
