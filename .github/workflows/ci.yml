@@ -44,13 +44,31 @@ jobs:
       - name: Configure and verify Bubblewrap
         if: runner.os == 'Linux'
         run: |
-          # Ubuntu restricts unprivileged user namespaces. Load the packaged
-          # policy for bwrap only, leaving the runner-wide restriction enabled.
-          if grep -qsx 1 /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
-            sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          probe_bubblewrap() {
+            /usr/bin/bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session \
+              --ro-bind / / --dev /dev --proc /proc --unshare-net -- /bin/true
+          }
+          # Some Ubuntu images already load the profile at boot.
+          if probe_bubblewrap; then
+            exit 0
           fi
-          bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session \
-            --ro-bind / / --dev /dev --proc /proc --unshare-net -- /bin/true
+          grep -qsx 1 /proc/sys/kernel/apparmor_restrict_unprivileged_userns || exit 1
+          for profile in /etc/apparmor.d/bwrap-userns-restrict \
+                         /usr/share/apparmor/extra-profiles/bwrap-userns-restrict; do
+            if [[ -f "$profile" ]]; then
+              sudo apparmor_parser -r "$profile"
+              probe_bubblewrap
+              exit 0
+            fi
+          done
+          # No packaged profile. Scope the in-memory userns exception to bwrap.
+          sudo apparmor_parser -a <<'PROFILE'
+          abi <abi/4.0>,
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          probe_bubblewrap
       - run: cargo clippy --workspace --all-targets
       - name: Test approval rules and command sandbox
         run: cargo test --locked --workspace --test permissions --test sandbox
