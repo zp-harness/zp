@@ -24,11 +24,15 @@
 
 目前已支援：
 
-- **Agent 與工具**：極簡內置工具集（`read`、`write`、`edit`、`bash`、`grep`、`find`、`ls`、`todo`）、互動式提問 `ask`、並行子代理 `subagent`（預設唯讀，可按需授予寫入權限：編輯檔案與執行命令） 以及 `/plan` 規劃模式。
-- **權限與自動審查**：四級權限模式，結合靜態 Shell 語法分類、工作階段私有暫存目錄，以及基於 LLM 或 TypeSafe Jev 的指令自動安全審查。
-- **工作階段與檢查點**：可分支的樹狀工作階段、執行中訊息佇列（支援 `Edit` / `Withdraw` / `Interrupt & Send`）、自動上下文壓縮，以及按輪次的檔案快照與回滾。
-- **專案 GUI、Git 與終端機**：基於 GPUI 的原生介面，支援 `@file` 補全、串流預覽與語法高亮 Diff、內置終端機模擬器，以及支援 AI 生成提交訊息的 Git 面板。
-- **擴展性與模型供應商**：相容 [Agent Skills](https://agentskills.io/specification)（`$skill`）、`/template` 提示詞範本、MCP（stdio 與 HTTP）、多廠商 API / OAuth 登入，以及命令列前端 `zp-cli`。
+- **Agent 與工具** — 極簡內置工具集（`read`、`write`、`edit`、`bash`、`grep`、`find`、`ls`、`todo`）、互動式提問 `ask`、並行子代理 `subagent`（預設唯讀，可按需授予寫入權限：編輯檔案與執行命令） 以及 `/plan` 規劃模式。
+- **權限與自動審查** — 四級權限模式，結合靜態 Shell 語法分類、工作階段私有暫存目錄，以及基於 LLM 或 TypeSafe Jev 的指令自動安全審查。
+- **指令沙箱** — 在 macOS 和 Linux 上，可限制代理指令的寫入範圍，並按需要授予一次性例外。預設允許連線，可在 **Settings → Permissions** 中封鎖網絡存取。Windows 目前僅支援審批檢查。
+- **輸入捷徑** — 在輸入框任意位置鍵入 `/` 查找指令，輸入 `$skill` 插入高亮顯示的技能引用，用 `@` 搜尋專案檔案或附加目錄清單。輸入 `@../` 可瀏覽上層目錄。
+- **本機指令** — 以 `!` 開頭（例如 `!git status`），直接在專案目錄中執行指令並查看輸出，毋須傳送給模型。
+- **上下文與快取** — 按一下狀態列的上下文指示器，查看自動壓縮門檻、快取命中率，以及技能、MCP、掛鈎和規則各自佔用的 Token 數。
+- **工作階段與檢查點** — 可分支的樹狀工作階段、執行中訊息佇列（支援 `Edit` / `Withdraw` / `Interrupt & Send`）、自動上下文壓縮，以及按輪次的檔案快照與回滾。
+- **專案 GUI、Git 與終端機** — 基於 GPUI 的原生介面，支援對話分割畫面、串流預覽與語法高亮 Diff、內置終端機模擬器，以及支援 AI 生成提交訊息的 Git 面板。
+- **擴展性與模型供應商** — 相容 [Agent Skills](https://agentskills.io/specification)（`$skill`）、`/template` 提示詞範本、MCP（stdio 與 HTTP）、多廠商 API / OAuth 登入，以及命令列前端 `zp-cli`。
 
 ## 安裝
 

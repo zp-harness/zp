@@ -24,11 +24,15 @@
 
 目前已支持：
 
-- **Agent 与工具**：极简内置工具集（`read`、`write`、`edit`、`bash`、`grep`、`find`、`ls`、`todo`）、交互式提问 `ask`、并行子代理 `subagent`（默认只读，可按需授予写权限：编辑文件与执行命令） 以及 `/plan` 规划模式。
-- **权限与自动审查**：四级权限模式，结合静态 Shell 语法分类、会话私有临时目录，以及基于 LLM 或 TypeSafe Jev 的命令自动安全审查。
-- **会话与检查点**：可分支的树状会话、运行中消息队列（支持 `Edit` / `Withdraw` / `Interrupt & Send`）、自动上下文压缩，以及按轮次的文件快照与回滚。
-- **项目 GUI、Git 与终端**：基于 GPUI 的原生界面，支持 `@file` 补全、流式预览与语法高亮 Diff、内置终端模拟器，以及支持 AI 生成提交信息的 Git 面板。
-- **扩展性与模型提供商**：兼容 [Agent Skills](https://agentskills.io/specification)（`$skill`）、`/template` 提示词模板、MCP（stdio 与 HTTP）、多厂商 API / OAuth 登录，以及命令行前端 `zp-cli`。
+- **Agent 与工具** — 极简内置工具集（`read`、`write`、`edit`、`bash`、`grep`、`find`、`ls`、`todo`）、交互式提问 `ask`、并行子代理 `subagent`（默认只读，可按需授予写权限：编辑文件与执行命令） 以及 `/plan` 规划模式。
+- **权限与自动审查** — 四级权限模式，结合静态 Shell 语法分类、会话私有临时目录，以及基于 LLM 或 TypeSafe Jev 的命令自动安全审查。
+- **命令沙箱** — 在 macOS 和 Linux 上，可限制代理命令的写入范围，并按需授予一次性例外。网络默认开放，可在 **Settings → Permissions** 中阻止联网。Windows 目前仅支持审批检查。
+- **输入快捷操作** — 在输入框任意位置键入 `/` 查找命令，输入 `$skill` 插入高亮的技能引用，用 `@` 搜索项目文件或附加目录列表。输入 `@../` 可浏览上级目录。
+- **本地命令** — 以 `!` 开头（例如 `!git status`），直接在项目目录中运行命令并查看输出，无需发送给模型。
+- **上下文与缓存** — 点击状态栏的上下文指示器，查看自动压缩阈值、缓存命中率，以及技能、MCP、钩子和规则各自占用的 Token 数。
+- **会话与检查点** — 可分支的树状会话、运行中消息队列（支持 `Edit` / `Withdraw` / `Interrupt & Send`）、自动上下文压缩，以及按轮次的文件快照与回滚。
+- **项目 GUI、Git 与终端** — 基于 GPUI 的原生界面，支持对话分屏、流式预览与语法高亮 Diff、内置终端模拟器，以及支持 AI 生成提交信息的 Git 面板。
+- **扩展性与模型提供商** — 兼容 [Agent Skills](https://agentskills.io/specification)（`$skill`）、`/template` 提示词模板、MCP（stdio 与 HTTP）、多厂商 API / OAuth 登录，以及命令行前端 `zp-cli`。
 
 ## 安装
 

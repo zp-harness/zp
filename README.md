@@ -24,11 +24,15 @@ English | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-HK.md)
 
 Now we have:
 
-- **Agent & Tools**: Minimalist built-in toolset (`read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`, `todo`), interactive `ask`, parallel `subagent` workers (read-only, or with write access — edits and commands — where you allow it), and `/plan` mode.
-- **Permissions & Auto-review**: Four permission modes backed by static shell classification, session scratch dirs, and command auto-review via an LLM or TypeSafe Jev.
-- **Sessions & Checkpoints**: Branching session tree, in-flight message queue (`Edit` / `Withdraw` / `Interrupt & Send`), auto-compaction, and per-turn file snapshots & rollback.
-- **Project GUI, Git & Terminal**: Native GPUI interface with `@file` completion, live-streamed & syntax-highlighted diffs, built-in terminal, and a Git panel with AI commit messages.
-- **Extensibility & Providers**: [Agent Skills](https://agentskills.io/specification) (`$skill`), `/template` prompts, MCP (stdio & HTTP), multi-provider API / OAuth login, and a headless CLI (`zp-cli`).
+- **Agent & Tools** — Minimalist built-in toolset (`read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`, `todo`), interactive `ask`, parallel `subagent` workers (read-only, or with write access — edits and commands — where you allow it), and `/plan` mode.
+- **Permissions & Auto-review** — Four permission modes backed by static shell classification, session scratch dirs, and command auto-review via an LLM or TypeSafe Jev.
+- **Command sandbox** — On macOS and Linux, limit where agent commands can write and grant one-time exceptions. Network access is on by default. You can block it in **Settings → Permissions**. Windows currently uses approval checks only.
+- **Prompt shortcuts** — Type `/` anywhere to find commands, insert a highlighted `$skill`, or use `@` to search project files and attach directory listings. Browse the parent folder with `@../`.
+- **Local commands** — Start a message with `!` (for example, `!git status`) to run a command in the project and see the output without sending it to the model.
+- **Context & cache** — Click the status bar’s context indicator to see the compaction threshold, cache hit rate and token usage by skills, MCP, hooks and rules.
+- **Sessions & Checkpoints** — Branching session tree, in-flight message queue (`Edit` / `Withdraw` / `Interrupt & Send`), auto-compaction, and per-turn file snapshots & rollback.
+- **Project GUI, Git & Terminal** — Native GPUI interface with split panes, live-streamed & syntax-highlighted diffs, built-in terminal, and a Git panel with AI commit messages.
+- **Extensibility & Providers** — [Agent Skills](https://agentskills.io/specification) (`$skill`), `/template` prompts, MCP (stdio & HTTP), multi-provider API / OAuth login, and a headless CLI (`zp-cli`).
 
 ## Installation
 
