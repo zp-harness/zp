@@ -1,7 +1,14 @@
 # Releases and Updates
 
 Releases are published from `vX.Y.Z`, `vX.Y.Z-preview.N` or `vX.Y.Z-rc.N` tags.
-The tag must match `workspace.package.version` in `Cargo.toml`. Preview and RC
+Keep `workspace.package.version` at `0.0.0` in Git. Push a release tag or select
+an existing tag when manually running the workflow. Each build sets the workspace
+version from the tag before packaging. Cargo refreshes the workspace entries in
+`Cargo.lock` during the build. The workflow never commits these changes.
+For a local build, run `ZP_RELEASE_TAG=v0.1.3 python3 scripts/release.py --set-version`
+in a disposable checkout before packaging.
+
+Preview and RC
 releases belong to the Preview update channel and are marked as GitHub prereleases.
 Stable accepts only stable versions; Preview accepts both, ordered by SemVer.
 Switching channels never downgrades the application.

@@ -5,7 +5,8 @@ exclude = ["third_party"]
 default-members = ["crates/zp-app"]
 
 [workspace.package]
-version = "0.1.2"
+# Release builds take their version from the Git tag.
+version = "0.0.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"

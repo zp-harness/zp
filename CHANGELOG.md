@@ -1,3 +1,27 @@
+## v0.1.3 13 Dec 2026
+
+#### Command sandbox & approvals
+
+- ZP now limits where agent commands can write on macOS (Seatbelt) and Linux (Bubblewrap). Commands can request a one-time exception with a reason. Windows continues to use approval checks without filesystem isolation.
+- **Auto-approve edits** runs ordinary sandboxed commands such as `cargo test` without prompting. **Auto-review** checks protected edits and sandbox exceptions first and asks you if the reviewer cannot approve them. Both modes send dangerous operations directly to you.
+- In **Settings → Permissions**, choose **Block network** to disable network access for new commands, including `!command` and Full auto. Network access stays enabled by default. The interactive terminal, MCP servers and model connections use separate settings.
+
+#### Composer & shell
+
+- Type `/` anywhere in a prompt to open the command menu. Recognized commands and references are highlighted, and inserted skills appear as compact `$skill-name` references.
+- Type `@` to search for files across the project, browse folders or attach a directory listing. Start with `@../` to browse the parent directory.
+- Start a message with `!` to run a command locally in the project and see its output without sending it to the model. On Unix, ZP uses `$SHELL` or your login shell for commands.
+
+#### Context & interface
+
+- The context popover shows the automatic compaction threshold and separate token counts for skills, MCP, hooks and rules. Token counts now align on the right for easier comparison.
+- Automatic compaction reserves space for the model’s maximum output, up to 128,000 tokens, and starts no later than 85% of the context window.
+- Fixed the alignment of disclosure arrows on tool cards and the checkmark in the permission mode menu.
+
+#### Updates
+
+- Update checks and signed package links now use the new repository at [zp-harness/zp](https://github.com/zp-harness/zp).
+
 ## v0.1.2 12 Dec 2026
 
 #### Subagents

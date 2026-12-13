@@ -15,15 +15,33 @@ import tomllib
 
 
 def release_version():
-    with Path("Cargo.toml").open("rb") as manifest:
-        version = tomllib.load(manifest)["workspace"]["package"]["version"]
+    tag = os.environ.get("ZP_RELEASE_TAG")
+    if tag is None:
+        if os.environ.get("GITHUB_REF_TYPE") != "tag":
+            raise ValueError("Run the release workflow on a Git tag or set ZP_RELEASE_TAG")
+        tag = os.environ["GITHUB_REF_NAME"]
     number = r"(?:0|[1-9][0-9]*)"
-    if not re.fullmatch(rf"{number}\.{number}\.{number}(?:-(preview|rc)\.{number})?", version):
-        raise ValueError("Release versions must be X.Y.Z, X.Y.Z-preview.N or X.Y.Z-rc.N")
-    tag = os.environ.get("ZP_RELEASE_TAG", os.environ.get("GITHUB_REF_NAME", f"v{version}"))
-    if tag != f"v{version}":
-        raise ValueError(f"Tag {tag} does not match Cargo version v{version}")
+    if not re.fullmatch(rf"v{number}\.{number}\.{number}(?:-(preview|rc)\.{number})?", tag):
+        raise ValueError("Release tags must be vX.Y.Z, vX.Y.Z-preview.N or vX.Y.Z-rc.N")
+    version = tag[1:]
+    if version == "0.0.0":
+        raise ValueError("0.0.0 is reserved for development builds")
     return version, "preview" if "-" in version else "stable"
+
+
+def set_workspace_version(version):
+    path = Path("Cargo.toml")
+    manifest = path.read_text(encoding="utf-8")
+    current = tomllib.loads(manifest)["workspace"]["package"]["version"]
+    if current == version:
+        return
+    if current != "0.0.0":
+        raise ValueError(f"Expected workspace version 0.0.0, found {current}")
+    before, section, rest = manifest.partition("[workspace.package]")
+    updated = before + section + rest.replace('version = "0.0.0"', f'version = "{version}"', 1)
+    if tomllib.loads(updated)["workspace"]["package"]["version"] != version:
+        raise ValueError("Could not set workspace.package.version")
+    path.write_text(updated, encoding="utf-8")
 
 
 def release_base_url(version):
@@ -125,11 +143,17 @@ def sign(path):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--validate", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--validate", action="store_true")
+    mode.add_argument("--set-version", action="store_true", help="stamp the release checkout before building")
     parser.add_argument("--dist", default="dist")
     parser.add_argument("--notes-output", type=Path, help="write release notes with download links")
     args = parser.parse_args()
     version, channel = release_version()
+    if args.set_version:
+        set_workspace_version(version)
+        print(f"Set workspace version to {version}")
+        return
     if args.validate:
         print(f"version={version}\nchannel={channel}\nprerelease={str(channel == 'preview').lower()}")
         return

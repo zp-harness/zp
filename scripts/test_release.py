@@ -24,19 +24,31 @@ def working_directory(path):
 
 
 class ReleaseTests(unittest.TestCase):
-    def test_tag_validation_accepts_stable_preview_and_rc(self):
+    def test_tag_sets_workspace_version_for_stable_preview_and_rc(self):
+        manifest = '[workspace.package]\nversion = "0.0.0"\n[workspace.dependencies]\nother = { version = "0.0.0" }\n'
         with tempfile.TemporaryDirectory() as directory, working_directory(directory):
-            for version in ["0.3.0", "0.3.0-preview.1", "0.3.0-rc.10"]:
-                Path("Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
-                with patch.dict(os.environ, {"ZP_RELEASE_TAG": f"v{version}"}):
+            for version in ["0.1.3", "0.3.0-preview.1", "0.3.0-rc.10"]:
+                with self.subTest(version=version), patch.dict(os.environ, {
+                    "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": f"v{version}",
+                }, clear=True):
+                    Path("Cargo.toml").write_text(manifest)
                     self.assertEqual(release.release_version(), (version, "preview" if "-" in version else "stable"))
-                with patch.dict(os.environ, {"ZP_RELEASE_TAG": "v9.0.0"}):
+                    release.set_workspace_version(version)
+                    release.set_workspace_version(version)
+                    self.assertEqual(Path("Cargo.toml").read_text(), manifest.replace("0.0.0", version, 1))
                     with self.assertRaises(ValueError):
-                        release.release_version()
-            for version in ["0.3", "0.3.0-beta.1", "0.3.0-rc.01", "0.3.0-rc"]:
-                Path("Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
+                        release.set_workspace_version("9.0.0")
+
+    def test_reject_invalid_tags_and_branches(self):
+        for tag in ["", "v0.0.0", "0.3.0", "v0.3", "v0.3.0-beta.1", "v0.3.0-rc.01", "v0.3.0-rc"]:
+            with self.subTest(tag=tag), patch.dict(os.environ, {"ZP_RELEASE_TAG": tag}):
                 with self.assertRaises(ValueError):
                     release.release_version()
+        with patch.dict(os.environ, {"GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "v0.1.3"}, clear=True):
+            with self.assertRaises(ValueError):
+                release.release_version()
+            with patch.dict(os.environ, {"ZP_RELEASE_TAG": "v0.1.3"}):
+                self.assertEqual(release.release_version(), ("0.1.3", "stable"))
 
     def test_manifest_requires_all_packages_with_github_safe_names(self):
         version = "0.3.0-rc.1"
