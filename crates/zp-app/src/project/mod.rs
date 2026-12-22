@@ -34,7 +34,7 @@ use crate::context_menu::ContextMenu;
 use crate::diff_view::{DiffItem, DiffLayout, DiffView, DiffViewEvent};
 use crate::store::{AppPaths, AppSettings, AppStore};
 use crate::theme::{ActiveTheme, Theme};
-use crate::ui::{CUSTOM_TITLE_BAR, title_bar};
+use crate::ui::{CUSTOM_TITLE_BAR, TITLE_BAR_INSET, title_bar};
 use crate::workspace::{self, Workspaces};
 
 pub use panes::PaneDrop;
@@ -898,7 +898,12 @@ impl ProjectWindow {
         }
     }
 
-    fn render_title_bar(&self, sides: &PanelSettings, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title_bar(
+        &self,
+        sides: &PanelSettings,
+        left_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let bar = if CUSTOM_TITLE_BAR {
             title_bar("title-bar")
@@ -909,7 +914,8 @@ impl ProjectWindow {
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .px_3()
+                .pl(px(TITLE_BAR_INSET))
+                .pr_3()
         };
         let branch = self.branch.clone();
         let toggle = |edge: PanelEdge, cx: &mut Context<Self>| {
@@ -953,70 +959,84 @@ impl ProjectWindow {
                 .map(|edge| toggle(edge, cx))
                 .collect::<Vec<_>>()
         };
-        bar.h(px(crate::ui::WORKSPACE_BAR_HEIGHT))
+        // The controls above the left panels end exactly where the conversation starts.
+        let gap = px(4.);
+        let align = left_width > px(0.)
+            && !self.terminal_maximized()
+            && matches!(self.panes, PaneNode::Pane { .. });
+        // On narrow sidebars keep the branch action as an icon beside the project name.
+        let compact = align && left_width < px(TITLE_BAR_INSET + 132.);
+        let project = div()
+            .flex()
+            .items_center()
             .gap_1()
-            .children(controls(PanelSide::Left, cx))
+            .px_1()
+            .min_w_0()
+            .max_w(px(220.))
+            .when(compact, |s| s.px_0().gap_0())
+            .when(branch.is_some(), |s| s.min_w(px(26.)))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_1()
-                    .flex_shrink_0()
-                    .max_w(px(220.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .max_w(px(115.))
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.name.clone()),
-                    )
-                    .when_some(branch, |s, branch| {
-                        s.child(
-                            div()
-                                .id("git-branch")
-                                .debug_selector(|| "git-branch".into())
-                                .role(gpui::accesskit::Role::Button)
-                                .aria_label("Switch or create a branch")
-                                .flex()
-                                .items_center()
-                                .min_w_0()
-                                .gap_1()
-                                .px_1p5()
-                                .py_1()
-                                .rounded(px(6.))
-                                .text_size(px(12.))
-                                .text_color(colors.text_muted)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(colors.surface_hover).text_color(colors.text))
-                                .tooltip(crate::ui::tooltip(format!(
-                                    "{branch} · Switch or create a branch"
-                                )))
-                                .child(
-                                    svg()
-                                        .data(include_bytes!(
-                                            "../../../../assets/icons/git-branch.svg"
-                                        ))
-                                        .size(px(14.))
-                                        .flex_shrink_0()
-                                        .text_color(colors.text_muted),
-                                )
-                                .child(div().min_w_0().truncate().child(branch))
-                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation()
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if !this.layout.right_panel_visible {
-                                        this.toggle_right_panel(&ToggleRightPanel, window, cx);
-                                    }
-                                    this.changes.update(cx, |panel, cx| {
-                                        panel.open_branch_picker(window, cx)
-                                    });
-                                })),
-                        )
-                    }),
+                    .id("project-name")
+                    .min_w_0()
+                    .max_w(px(115.))
+                    .tooltip(crate::ui::tooltip(self.name.clone()))
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.name.clone()),
             )
+            .when_some(branch, |s, branch| {
+                s.child(
+                    div()
+                        .id("git-branch")
+                        .debug_selector(|| "git-branch".into())
+                        .role(gpui::accesskit::Role::Button)
+                        .aria_label("Switch or create a branch")
+                        .flex()
+                        .items_center()
+                        .min_w(px(26.))
+                        .gap_1()
+                        .px_1p5()
+                        .py_1()
+                        .rounded(px(6.))
+                        .text_size(px(12.))
+                        .text_color(colors.text_muted)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(colors.surface_hover).text_color(colors.text))
+                        .tooltip(crate::ui::tooltip(format!(
+                            "{branch} · Switch or create a branch"
+                        )))
+                        .child(
+                            svg()
+                                .data(include_bytes!("../../../../assets/icons/git-branch.svg"))
+                                .size(px(14.))
+                                .flex_shrink_0()
+                                .text_color(colors.text_muted),
+                        )
+                        .when(!compact, |s| {
+                            s.child(div().min_w_0().truncate().child(branch))
+                        })
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if !this.layout.right_panel_visible {
+                                this.toggle_right_panel(&ToggleRightPanel, window, cx);
+                            }
+                            this.changes
+                                .update(cx, |panel, cx| panel.open_branch_picker(window, cx));
+                        })),
+                )
+            });
+        let leading = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(gap)
+            .when(align, |s| s.w(left_width - px(TITLE_BAR_INSET) - gap))
+            .children(controls(PanelSide::Left, cx))
+            .child(project);
+        bar.h(px(crate::ui::WORKSPACE_BAR_HEIGHT))
+            .gap(gap)
+            .child(leading)
             .child(div().flex_1().min_w_0().when(
                 !self.terminal_maximized(),
                 |s| match self.panes {
@@ -1430,9 +1450,10 @@ impl Render for ProjectWindow {
             }
         }
         right.reverse();
-        self.update_tab_scroll(window.viewport_size().width);
         let mut layout = self.layout.clone();
         fit_panels(&mut layout, &sides, window.viewport_size().width.as_f32());
+        let left_width = px(left.iter().map(|edge| edge.width(&layout)).sum::<f32>());
+        self.update_tab_scroll(window.viewport_size().width - left_width);
         let theme = cx.theme();
         let colors = theme.colors.clone();
         let font_size = theme.metrics.font_size;
@@ -1516,7 +1537,7 @@ impl Render for ProjectWindow {
             .text_color(colors.text)
             .font(crate::ui::ui_font())
             .text_size(font_size)
-            .child(self.render_title_bar(&sides, cx))
+            .child(self.render_title_bar(&sides, left_width, cx))
             .child(
                 div()
                     .relative()

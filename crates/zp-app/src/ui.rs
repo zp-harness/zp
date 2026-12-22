@@ -33,8 +33,8 @@ pub const WORKSPACE_BAR_HEIGHT: f32 = 48.0;
 pub const TITLE_BAR_HEIGHT: f32 = 36.0;
 /// Where the macOS traffic lights are drawn (vertically centered in the title row).
 pub const TRAFFIC_LIGHTS: (f32, f32) = (12.0, 11.0);
-/// Space left of the title for the traffic lights.
-const TRAFFIC_LIGHTS_WIDTH: f32 = 78.0;
+/// Leading space for the macOS traffic lights, or the usual window inset elsewhere.
+pub const TITLE_BAR_INSET: f32 = if CUSTOM_TITLE_BAR { 78. } else { 12. };
 
 /// Floating surfaces use a shadow to separate them from the content underneath.
 pub fn popup(cx: &App) -> Div {
@@ -95,7 +95,7 @@ pub fn title_bar(id: impl Into<ElementId>) -> Stateful<Div> {
         .flex_shrink_0()
         .flex()
         .items_center()
-        .pl(px(TRAFFIC_LIGHTS_WIDTH))
+        .pl(px(TITLE_BAR_INSET))
         .pr_3()
         .on_mouse_down(MouseButton::Left, |event, window, _| {
             if event.click_count == 2 {

@@ -444,8 +444,15 @@ fn panels_resize_by_dragging_their_border(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
 
+    let check_tabs = |cx: &mut VisualTestContext| {
+        let pane = cx.debug_bounds("pane-0").unwrap();
+        assert_eq!(cx.debug_bounds("tab-0").unwrap().left(), pane.left());
+    };
+    check_tabs(&mut cx);
+
     // Pressing right on the sidebar's border line drags it.
     drag(sidebar - 0.5, 320.0, &mut cx);
+    check_tabs(&mut cx);
     let layout = window
         .update(&mut cx, |view, _, _| view.layout().clone())
         .unwrap();
@@ -465,4 +472,11 @@ fn panels_resize_by_dragging_their_border(cx: &mut TestAppContext) {
         .update(&mut cx, |view, _, _| view.layout().clone())
         .unwrap();
     assert_eq!(layout.sidebar_width, 320.0);
+
+    cx.simulate_keystrokes("secondary-b");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tab-0").unwrap().left() < px(320.));
+    cx.simulate_keystrokes("secondary-b");
+    cx.run_until_parked();
+    check_tabs(&mut cx);
 }

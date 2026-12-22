@@ -1691,6 +1691,7 @@ fn panel_sides_are_saved_and_dock_the_panels(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(layout.sidebar_width, 300.0);
     assert_eq!(layout.right_panel_width, 360.0);
+    assert_eq!(cx.debug_bounds("tab-0").unwrap().left(), px(360.));
 }
 
 #[cfg(unix)]
