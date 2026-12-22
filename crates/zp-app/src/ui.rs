@@ -12,6 +12,12 @@ use crate::theme::ActiveTheme;
 /// Whether windows draw their own title bar. On macOS the system titlebar is transparent
 /// and the traffic lights sit on our title row; elsewhere the native titlebar is kept.
 pub const CUSTOM_TITLE_BAR: bool = cfg!(target_os = "macos");
+/// Shared by the chat composer, its task card and the Git commit editor.
+pub const COMPOSER_CARD_RADIUS: f32 = 13.;
+/// Minimum text area height for conversation and commit editors.
+pub const COMPOSER_MIN_HEIGHT: f32 = 44.;
+/// Session header and Changes mode switch start at the top of the workspace.
+pub const PANEL_HEADER_HEIGHT: f32 = 34.;
 /// Height of the combined tab and title row in project windows.
 pub const WORKSPACE_BAR_HEIGHT: f32 = 48.0;
 /// Height of the custom title row.

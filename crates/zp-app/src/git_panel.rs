@@ -26,7 +26,7 @@ use crate::context_menu::ContextMenu;
 use crate::diff_view::DiffItem;
 use crate::store::AppModels;
 use crate::theme::ActiveTheme;
-use crate::ui::tooltip;
+use crate::ui::{COMPOSER_CARD_RADIUS, COMPOSER_MIN_HEIGHT, tooltip};
 
 const ICON_UNDO: &[u8] = include_bytes!("../../../assets/icons/undo-2.svg");
 const ICON_DISCARD: &[u8] = include_bytes!("../../../assets/icons/trash-2.svg");
@@ -249,7 +249,7 @@ impl GitPanel {
     }
 
     /// The commit message input (tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "visual-tests"))]
     pub fn message_input(&self) -> Entity<EditableTextState> {
         self.message.clone()
     }
@@ -1722,11 +1722,13 @@ impl GitPanel {
                                 .selection_color(gpui::Hsla::from(colors.accent).opacity(0.35))
                                 .w_full()
                                 .when(maximized, |this| this.h_full())
-                                .when(!maximized, |this| this.min_h(px(58.)).max_h(px(220.)))
+                                .when(!maximized, |this| {
+                                    this.min_h(px(COMPOSER_MIN_HEIGHT)).max_h(px(220.))
+                                })
                                 .overflow_y_scroll()
                                 .pl_3()
                                 .pr(px(36.))
-                                .pt_2p5()
+                                .pt_2()
                                 .pb_1()
                                 .text_size(px(12.)),
                         ),
@@ -1767,10 +1769,8 @@ impl GitPanel {
             .flex_col()
             .when(maximized && !collapsed, |this| this.flex_1().min_h_0())
             .mx_3()
-            .my_1()
-            .rounded(px(11.))
-            .border_1()
-            .border_color(colors.border)
+            .mt_1()
+            .rounded(px(COMPOSER_CARD_RADIUS))
             .bg(colors.background)
             .children(editor)
             .child(
@@ -1869,10 +1869,8 @@ impl GitPanel {
                 .pl_3()
                 .pr_2()
                 .py_1()
-                .border_t_1()
-                .border_color(colors.border)
-                .bg(colors.surface)
-                .text_size(px(13.))
+                .text_size(px(12.))
+                .text_color(colors.text_muted)
                 .child(div().flex_1().min_w_0().truncate().child(summary))
                 .when(self.busy_label().is_none(), |this| {
                     this.child(
@@ -2177,10 +2175,11 @@ impl Render for GitPanel {
                 )
             })
             .children(self.render_remote(&status, cx))
+            .children(last_commit)
+            // Keep the commit editor flush with the workspace even after the first commit.
             .when(self.tab == GitTab::Changes, |this| {
                 this.child(self.render_commit_box(cx))
             })
-            .children(last_commit)
             .when_some(self.menu.as_ref(), |this, open| {
                 this.child(
                     deferred(

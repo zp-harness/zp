@@ -23,7 +23,7 @@ use super::files::TurnChangeFile;
 use super::permissions::permission_mode_color;
 use super::progress::format_elapsed;
 use super::transcript::{Row, ToolStatus};
-use super::{COMPOSER_CARD_RADIUS, ConversationView, Picker};
+use super::{ConversationView, Picker};
 use crate::actions::KEY_SEND;
 use crate::diff_view::{DiffColors, Gutters, render_unified_row};
 use crate::markdown::{IdGen, MarkdownStyle, render_markdown};
@@ -31,8 +31,8 @@ use crate::selectable_text::SelectableText;
 use crate::store::AppSettings;
 use crate::theme::ActiveTheme;
 use crate::ui::{
-    TAB_WIDTH, TERMINAL_TAB_WIDTH, baseline_shift, disclosure_icon, expand_tabs,
-    model_display_name, ui_font,
+    COMPOSER_CARD_RADIUS, COMPOSER_MIN_HEIGHT, TAB_WIDTH, TERMINAL_TAB_WIDTH, baseline_shift,
+    disclosure_icon, expand_tabs, model_display_name, ui_font,
 };
 use zp_core::settings::BlockDisplay;
 use zp_core::subagents::Status as SubagentStatus;
@@ -774,7 +774,7 @@ impl ConversationView {
             .gap_2()
             .px_3()
             .py_2()
-            .rounded(px(10.))
+            .rounded(px(COMPOSER_CARD_RADIUS))
             .bg(colors.surface)
             .child(
                 text_area("message-editor")
@@ -2649,7 +2649,7 @@ impl ConversationView {
             .flex()
             .flex_col()
             .debug_selector(|| "composer-card".into())
-            .rounded(px(if start { 13. } else { COMPOSER_CARD_RADIUS }))
+            .rounded(px(COMPOSER_CARD_RADIUS))
             .bg(colors.surface)
             .when(!self.attachments.is_empty(), |this| {
                 this.child(div().flex().flex_wrap().gap_1p5().px_3().pt_2().children(
@@ -2708,7 +2708,7 @@ impl ConversationView {
                         width if width > 0.0 => this.w(px(width)),
                         _ => this.w_full(),
                     })
-                    .min_h(px(if start { 72. } else { 44. }))
+                    .min_h(px(if start { 72. } else { COMPOSER_MIN_HEIGHT }))
                     .max_h(px(220.))
                     .overflow_y_scroll()
                     .px_3()

@@ -419,7 +419,6 @@ impl ProjectWindow {
                         .flex()
                         .flex_col()
                         .px_2()
-                        .pb_2()
                         .overflow_y_scroll();
                     let mut last_group = None;
                     for (index, info) in sessions.into_iter().enumerate() {
@@ -539,8 +538,8 @@ impl ProjectWindow {
                     .justify_between()
                     .pl_4()
                     .pr_3()
-                    .pt_1()
-                    .pb_2()
+                    .min_h(px(crate::ui::PANEL_HEADER_HEIGHT))
+                    .mb_2()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Sessions"))
                     .child(
                         icon_button(

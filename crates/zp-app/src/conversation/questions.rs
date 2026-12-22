@@ -12,11 +12,11 @@ use zp_tools::{Answer, AskOutcome, Question, TodoList, TodoStatus};
 
 use super::disclosure::collapsible;
 use super::render::icon_button;
-use super::{COMPOSER_CARD_RADIUS, ConversationEvent, ConversationView};
+use super::{ConversationEvent, ConversationView};
 use crate::approvals::PendingQuestions;
 use crate::store::AppStore;
 use crate::theme::ActiveTheme;
-use crate::ui::{TAB_WIDTH, disclosure_icon, expand_tabs};
+use crate::ui::{COMPOSER_CARD_RADIUS, TAB_WIDTH, disclosure_icon, expand_tabs};
 
 const ICON_CLOSE: &[u8] = include_bytes!("../../../../assets/icons/x.svg");
 

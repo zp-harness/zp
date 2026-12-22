@@ -340,7 +340,7 @@ impl ChangesPanel {
         };
         div()
             .mx_3()
-            .mt_2()
+            .min_h(px(crate::ui::PANEL_HEADER_HEIGHT))
             .mb_2()
             .flex()
             .items_center()
@@ -642,7 +642,7 @@ impl Render for ChangesPanel {
                     .flex_1()
                     .min_h_0()
                     .when(git, |this| this.flex().flex_col())
-                    .when(!git, |this| this.pb_2().overflow_y_scroll())
+                    .when(!git, |this| this.overflow_y_scroll())
                     .child(body),
             )
     }

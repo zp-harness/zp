@@ -1195,10 +1195,67 @@ fn workspace(
         .unwrap();
         cx.dispatch_action(any, crate::actions::ToggleRightPanel);
         pump(cx, Duration::from_millis(700));
-        cx.capture_screenshot(any)
-            .unwrap()
-            .save(out.join(format!("{name}.png")))
-            .unwrap();
+        let message = cx.update(|cx| {
+            window
+                .read(cx)
+                .unwrap()
+                .changes_panel()
+                .read(cx)
+                .git()
+                .read(cx)
+                .message_input()
+        });
+        for focused in [false, true] {
+            use gpui::Focusable as _;
+            let scene = if focused {
+                window
+                    .update(cx, |view, window, cx| {
+                        view.activate_tab(2, window, cx);
+                        message.read(cx).focus_handle(cx).focus(window, cx);
+                    })
+                    .unwrap();
+                pump(cx, Duration::from_millis(180));
+                format!("{name}-commit")
+            } else {
+                name.to_owned()
+            };
+            window
+                .update(cx, |_, window, cx| {
+                    assert_eq!(
+                        message.read(cx).focus_handle(cx).is_focused(window),
+                        focused,
+                        "{scene}"
+                    );
+                })
+                .unwrap();
+            let image = cx.capture_screenshot(any).unwrap();
+            image.save(out.join(format!("{scene}.png"))).unwrap();
+            // The rightmost pixel of the editor should match its fill, even on focus.
+            let scale = image.width() / width as u32;
+            let y = (height as u32 - crate::project::STATUS_BAR_HEIGHT as u32 - 50) * scale;
+            let edge = image.width() - 12 * scale;
+            // Compare the mode switch and commit editor against the center panel's
+            // outer edges. Its floating chat input is inset and is not the baseline.
+            let top = crate::ui::WORKSPACE_BAR_HEIGHT as u32 * scale;
+            let bottom = image.height() - crate::project::STATUS_BAR_HEIGHT as u32 * scale;
+            for row in [top, bottom - 1] {
+                assert_eq!(
+                    image.get_pixel(edge - 20 * scale, row),
+                    image.get_pixel(image.width() / 2, row),
+                    "{scene}: panel misaligned at row {row}"
+                );
+            }
+            assert_ne!(
+                image.get_pixel(edge, y),
+                image.get_pixel(edge - 4 * scale, y),
+                "{scene}: no commit editor"
+            );
+            assert_eq!(
+                image.get_pixel(edge - 1, y),
+                image.get_pixel(edge - 4 * scale, y),
+                "{scene}: commit editor border"
+            );
+        }
     }
 }
 
