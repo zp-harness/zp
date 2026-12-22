@@ -484,6 +484,41 @@ fn completed_tasks_stay_hidden_after_restart_and_new_tasks_reappear(cx: &mut Tes
 }
 
 #[gpui::test]
+fn pending_question_replaces_the_tool_header_and_rejects_blank_answers(cx: &mut TestAppContext) {
+    let faux = FauxProvider::default();
+    faux.push(FauxResponse::tool_call(
+        "ask",
+        json!({"questions": [{"question": "Which target?", "options": [{"label": "Remote"}]}]}),
+    ));
+    faux.push(FauxResponse::text("ok"));
+    setup_models(cx, &[&faux], false);
+    let (_dir, project) = project_dir();
+    let window = open(cx, &project);
+    let conversation = active(window, cx);
+    send(window, "choose", cx);
+    let call = wait_for_questions(&conversation, cx);
+    let text = conversation
+        .read_with(cx, |view, _| view.question_input(&call, 0))
+        .unwrap();
+    text.update(cx, |input, cx| input.emplace("  ", cx));
+    click(window, "question-submit", cx);
+    assert!(conversation.read_with(cx, |view, _| view.needs_attention()));
+    {
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        assert!(visual.debug_bounds("pending-questions").is_some());
+        assert!(visual.debug_bounds("tool-header").is_none());
+    }
+    text.update(cx, |input, cx| input.emplace("Local", cx));
+    cx.run_until_parked();
+    click(window, "question-submit", cx);
+    idle(&conversation, 3, cx);
+    assert_eq!(
+        tool_results(&conversation, cx)[0],
+        "Q: Which target?\nA: Local"
+    );
+}
+
+#[gpui::test]
 fn single_choice_answers_on_click_and_skip_dismisses(cx: &mut TestAppContext) {
     let faux = FauxProvider::default();
     let question = json!({"questions": [

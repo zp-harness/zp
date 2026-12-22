@@ -77,6 +77,29 @@ pub fn run(out: PathBuf) {
     let root = zp_core::project::normalize_project_path(project.path()).unwrap();
 
     let faux = FauxProvider::default().with_chunk_delay(Duration::from_millis(150));
+    let show_tools = std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("tool-headers");
+    if show_tools {
+        faux.push(FauxResponse::blocks(vec![
+            FauxBlock::Thinking(
+                "The user wants to test the ask tool. I'll offer a few options.".into(),
+            ),
+            FauxBlock::ToolCall {
+                name: "ask".into(),
+                arguments: json!({"questions": [{
+                    "question": "This is a test of the ask tool — pick an option?",
+                    "options": [
+                        {"label":"Option A", "description":"First choice"},
+                        {"label":"Option B", "description":"Second choice"},
+                        {"label":"Skip", "description":"Just testing, no preference"}
+                    ]
+                }]}),
+            },
+        ]));
+        faux.push(FauxResponse::tool_call("ask", json!({"questions": [{
+            "question":"Which checks should run?", "multiSelect":true,
+            "options":[{"label":"Unit tests"},{"label":"Integration tests","description":"Run against the local service"}]
+        },{"question":"Anything else?"}]})));
+    }
     faux.push(FauxResponse::blocks(vec![
         FauxBlock::Thinking(
             "The user says add() is broken. I should read lib.rs first, then run the tests.".into(),
@@ -112,6 +135,10 @@ pub fn run(out: PathBuf) {
         models.set_provider(Arc::new(faux.clone()));
         AppModels::set(models, false, cx);
     });
+    if show_tools {
+        tool_headers(&mut cx, &root, &out);
+        return;
+    }
     if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("composer") {
         composer_edges(&mut cx, &root, &out);
         return;
@@ -298,8 +325,13 @@ pub fn run(out: PathBuf) {
             .unwrap()
             .save(out.join("conversation-tools.png"))
             .unwrap();
+        subagent_without_log(&mut cx, &root, &out);
         subagent_edits(&mut cx, &faux, &out);
         parallel_subagents(&mut cx, &faux, &out);
+        cx.capture_screenshot(window.into())
+            .unwrap()
+            .save(out.join("conversation-tools-light.png"))
+            .unwrap();
         return;
     }
 
@@ -1477,6 +1509,120 @@ fn assistant(blocks: Vec<AssistantContent>) -> AssistantMessage {
     message
 }
 
+/// Check mixed UI and monospace text on the same line, including a truncated target.
+fn tool_headers(cx: &mut VisualTestAppContext, root: &std::path::Path, out: &std::path::Path) {
+    let window = cx
+        .open_offscreen_window(size(px(810.), px(550.)), |window, cx| {
+            let session = zp_session::Session::in_memory(root);
+            cx.new(|cx| ProjectWindow::new_with_session(root.to_owned(), session, window, cx))
+        })
+        .unwrap();
+    let calls = [
+        (
+            "wait_agent",
+            json!({"agent_ids": ["agent-1", "agent-2"], "wait_all": true}),
+        ),
+        ("read", json!({"path": "src/parser.rs"})),
+        (
+            "bash",
+            json!({"command": "cargo test --workspace --no-fail-fast --package zp-app --features visual-tests -- --test-threads=4"}),
+        ),
+    ];
+    let message = assistant(
+        calls
+            .into_iter()
+            .map(|(name, arguments)| {
+                AssistantContent::ToolCall(ToolCall {
+                    id: name.into(),
+                    name: name.into(),
+                    arguments,
+                })
+            })
+            .collect(),
+    );
+    let mut events = vec![
+        AgentEvent::MessageEnd {
+            message: AgentMessage::user("Check the agents and run the tests."),
+        },
+        AgentEvent::MessageEnd {
+            message: message.clone().into(),
+        },
+    ];
+    events.extend(
+        message
+            .tool_calls()
+            .map(|call| AgentEvent::ToolExecutionEnd {
+                tool_call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                result: AgentToolResult::text("Done"),
+                is_error: false,
+                duration_ms: Some(100),
+            }),
+    );
+    window
+        .update(cx, |view, _, cx| {
+            view.active_conversation()
+                .unwrap()
+                .update(cx, |chat, cx| chat.inject(events, false, cx));
+        })
+        .unwrap();
+    pump(cx, Duration::from_millis(300));
+    cx.capture_screenshot(window.into())
+        .unwrap()
+        .save(out.join("tool-headers.png"))
+        .unwrap();
+    let window = cx
+        .open_offscreen_window(size(px(940.), px(720.)), |window, cx| {
+            let session = zp_session::Session::in_memory(root);
+            cx.new(|cx| ProjectWindow::new_with_session(root.to_owned(), session, window, cx))
+        })
+        .unwrap();
+    let any = window.into();
+    pump(cx, Duration::from_millis(150));
+    cx.simulate_input(any, "Test the ask tool");
+    cx.dispatch_action(any, SendMessage);
+    pump(cx, Duration::from_millis(2200));
+    cx.capture_screenshot(any)
+        .unwrap()
+        .save(out.join("ask.png"))
+        .unwrap();
+    for (row, delay) in [(1, 2000), (2, 150)] {
+        window
+            .update(cx, |view, _, cx| {
+                view.active_conversation().unwrap().update(cx, |chat, cx| {
+                    let id = chat
+                        .transcript()
+                        .assistant(row)
+                        .unwrap()
+                        .tool_calls()
+                        .next()
+                        .unwrap()
+                        .id
+                        .clone();
+                    chat.toggle_question_option(&id, 0, 0, cx);
+                });
+            })
+            .unwrap();
+        pump(cx, Duration::from_millis(delay));
+    }
+    cx.capture_screenshot(any)
+        .unwrap()
+        .save(out.join("ask-multiple.png"))
+        .unwrap();
+    cx.update(|cx| {
+        crate::store::AppSettings::update(cx, |settings| {
+            settings.theme = Some(zp_core::settings::ThemeChoice::Light);
+        })
+        .unwrap();
+    });
+    cx.dispatch_action(any, crate::actions::ToggleRightPanel);
+    pump(cx, Duration::from_millis(300));
+    cx.capture_screenshot(any)
+        .unwrap()
+        .save(out.join("ask-narrow.png"))
+        .unwrap();
+}
+
 fn tool_running_events() -> Vec<AgentEvent> {
     let call = ToolCall {
         id: "call-1".into(),
@@ -1807,6 +1953,63 @@ fn subagent_edits(cx: &mut VisualTestAppContext, faux: &FauxProvider, out: &std:
     cx.update(|cx| {
         crate::store::AppSettings::update(cx, |settings| settings.subagents = None).unwrap();
     });
+}
+
+/// A historical task with a report and final answer but no stored run transcript.
+/// Its metadata and changed files belong only in the panel summary.
+fn subagent_without_log(
+    cx: &mut VisualTestAppContext,
+    root: &std::path::Path,
+    out: &std::path::Path,
+) {
+    let window = cx
+        .open_offscreen_window(size(px(1200.), px(760.)), |window, cx| {
+            let session = zp_session::Session::in_memory(root);
+            cx.new(|cx| ProjectWindow::new_with_session(root.to_owned(), session, window, cx))
+        })
+        .unwrap();
+    let call = ToolCall {
+        id: "saved-run".into(),
+        name: "subagent".into(),
+        arguments: json!({"task": "Check the parser entry point."}),
+    };
+    let result =
+        AgentToolResult::text("Expressions are parsed in `src/parser.rs`.").with_details(json!({
+            "subagent": {
+                "model": "command-code/deepseek/deepseek-v4.1-flash",
+                "status": "completed", "writes": true, "modelRequests": 0, "elapsedMs": 500,
+                "usage": {"input": 1500, "output": 100, "cost": 0.0001}
+            }
+        }));
+    let events = vec![
+        AgentEvent::MessageEnd {
+            message: AgentMessage::user("Where are expressions parsed?"),
+        },
+        AgentEvent::MessageEnd {
+            message: assistant(vec![AssistantContent::ToolCall(call.clone())]).into(),
+        },
+        AgentEvent::ToolExecutionEnd {
+            tool_call_id: call.id.clone(),
+            tool_name: call.name,
+            result,
+            is_error: false,
+            duration_ms: Some(500),
+        },
+    ];
+    window
+        .update(cx, |view, _, cx| {
+            view.active_conversation().unwrap().update(cx, |chat, cx| {
+                chat.inject(events, false, cx);
+                assert!(chat.subagent_run_log(&call.id).is_none());
+                chat.open_subagent_run(&call.id, cx);
+            });
+        })
+        .unwrap();
+    pump(cx, Duration::from_millis(300));
+    cx.capture_screenshot(window.into())
+        .unwrap()
+        .save(out.join("subagent-without-log.png"))
+        .unwrap();
 }
 
 /// Opens the first subagent of the active conversation's first response in the panel.

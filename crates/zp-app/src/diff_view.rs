@@ -329,10 +329,13 @@ fn render_unified(
     selection: Option<(&TextSelection, usize)>,
     [old, new]: [&Option<DiffHighlights>; 2],
 ) -> AnyElement {
-    let base = row_base(selection.is_some(), colors);
+    // Inline previews use a lighter tint behind colored code. The full diff
+    // keeps its stronger line backgrounds and syntax highlighting.
+    let preview = selection.is_none();
+    let base = row_base(!preview, colors);
     match row {
         UnifiedRow::Header(header) => base
-            .bg(colors.header_bg)
+            .when(!preview, |row| row.bg(colors.header_bg))
             .text_color(colors.muted)
             .pl(gutters.total() + px(SIGN_WIDTH))
             .child(header.clone())
@@ -349,27 +352,34 @@ fn render_unified(
                 LineKind::Removed => ("-", colors.removed),
                 LineKind::Context => (" ", colors.muted),
             };
-            base.when_some(colors.line_bg(line.kind), |this, bg| this.bg(bg))
-                .text_color(colors.text)
-                .when_some(gutters.old, |this, width| {
-                    this.child(gutter(line.old, width, colors))
-                })
-                .when_some(gutters.new, |this, width| {
-                    this.child(gutter(line.new, width, colors))
-                })
-                .child(
-                    div()
-                        .w(px(SIGN_WIDTH))
-                        .flex_shrink_0()
-                        .text_color(color)
-                        .child(sign),
-                )
-                .child(code(
-                    &line.text,
-                    selection.map(|(selection, index)| (selection, (0, index, 0))),
-                    highlights,
-                ))
-                .into_any_element()
+            let base = if preview {
+                base.text_color(color)
+                    .when(line.kind != LineKind::Context, |row| {
+                        row.bg(color.opacity(0.08))
+                    })
+            } else {
+                base.when_some(colors.line_bg(line.kind), |this, bg| this.bg(bg))
+                    .text_color(colors.text)
+            };
+            base.when_some(gutters.old, |this, width| {
+                this.child(gutter(line.old, width, colors))
+            })
+            .when_some(gutters.new, |this, width| {
+                this.child(gutter(line.new, width, colors))
+            })
+            .child(
+                div()
+                    .w(px(SIGN_WIDTH))
+                    .flex_shrink_0()
+                    .text_color(color)
+                    .child(sign),
+            )
+            .child(code(
+                &line.text,
+                selection.map(|(selection, index)| (selection, (0, index, 0))),
+                highlights,
+            ))
+            .into_any_element()
         }
     }
 }

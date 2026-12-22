@@ -1052,7 +1052,10 @@ impl ProjectWindow {
         let running_tabs = self
             .tabs
             .iter()
-            .filter(|tab| tab.conversation.read(cx).is_running())
+            .filter(|tab| {
+                let view = tab.conversation.read(cx);
+                view.is_running() && !view.needs_attention()
+            })
             .count();
         let waiting = self
             .tabs
@@ -1068,7 +1071,7 @@ impl ProjectWindow {
             right.push(item(
                 ICON_STATUS_ALERT,
                 format!(
-                    "{waiting} tab{} awaiting approval",
+                    "{waiting} tab{} waiting for input",
                     if waiting == 1 { "" } else { "s" }
                 ),
                 colors.warning,
@@ -1080,7 +1083,12 @@ impl ProjectWindow {
                 format!("{running_tabs} tabs running"),
                 colors.status_bar_active_icon,
             ));
-        } else if status.as_ref().is_some_and(|s| s.running) {
+        } else if running_tabs == 1
+            && status.as_ref().is_some_and(|s| s.running)
+            && self
+                .active_conversation()
+                .is_some_and(|c| !c.read(cx).needs_attention())
+        {
             right.push(item(
                 ICON_STATUS_ACTIVITY,
                 "running".to_owned(),

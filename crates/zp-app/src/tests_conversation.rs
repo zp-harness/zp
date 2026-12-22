@@ -617,6 +617,9 @@ fn sidebar_shows_a_new_session_while_its_first_run_is_pending(cx: &mut TestAppCo
 
     conversation.update(cx, |view, cx| {
         let (call, _) = &view.pending_questions()[0];
+        view.question_input(call, 0)
+            .unwrap()
+            .update(cx, |input, cx| input.emplace("Yes", cx));
         view.answer_questions(call, cx);
     });
     idle(&conversation, 3, cx);

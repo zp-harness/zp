@@ -356,6 +356,34 @@ fn turn_file_list_expands_and_opens_the_selected_diff(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn file_preview_matches_the_header_and_has_even_insets(cx: &mut TestAppContext) {
+    let faux = FauxProvider::default();
+    faux.push(write("new.txt", "one\ntwo\n"));
+    faux.push(FauxResponse::text("Created the file."));
+    let _data = setup_models(cx, &[&faux], false);
+    let (_dir, project) = project_dir();
+    let window = open(cx, &project);
+    let conversation = active(window, cx);
+    send(window, "Create a file", cx);
+    idle(&conversation, 3, cx);
+    cx.run_until_parked();
+
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let header = visual.debug_bounds("tool-header").unwrap();
+    let frame = visual.debug_bounds("tool-file-preview").unwrap();
+    let content = visual.debug_bounds("tool-file-preview-content").unwrap();
+    assert_eq!(
+        (frame.left(), frame.right()),
+        (header.left(), header.right())
+    );
+    let inset = content.left() - frame.left();
+    assert!(inset > gpui::px(0.));
+    assert_eq!(inset, frame.right() - content.right());
+    assert_eq!(inset, content.top() - frame.top());
+    assert_eq!(inset, frame.bottom() - content.bottom());
+}
+
+#[gpui::test]
 fn individual_edit_card_revert_protects_external_changes(cx: &mut TestAppContext) {
     let faux = FauxProvider::default();
     faux.push(edit("a.txt", "one", "ONE"));

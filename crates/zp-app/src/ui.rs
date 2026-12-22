@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Context, DispatchPhase, Div, ElementId, Font,
-    FontFallbacks, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, Rgba,
+    FontFallbacks, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, Render, Rgba,
     SharedString, Stateful, Svg, Transformation, Window, canvas, div, font, prelude::*, px,
     radians, svg,
 };
@@ -384,24 +384,6 @@ pub fn mono_font(family: impl Into<SharedString>) -> Font {
     let mut mono = font(family);
     mono.fallbacks = default_font_fallbacks();
     mono
-}
-
-/// How far below the middle of its line box the baseline of `font` at `size` sits.
-///
-/// gpui centers a font's ascent + descent in the line box, so this is
-/// `(ascent - descent) / 2`. It differs between fonts: mixing e.g. Segoe UI with Consolas in
-/// an `items_center` row puts their baselines a few pixels apart.
-fn baseline_below_middle(cx: &App, font: &Font, size: Pixels) -> Pixels {
-    let text_system = cx.text_system();
-    let id = text_system.resolve_font(font);
-    (text_system.ascent(id, size) - text_system.descent(id, size)) / 2.
-}
-
-/// Vertical offset (for `.relative().top(…)`) that puts the baseline of single-line text
-/// in `text` font and size on the baseline of `reference` text, when both are items of the
-/// same `items_center` flex row.
-pub fn baseline_shift(cx: &App, reference: (&Font, Pixels), text: (&Font, Pixels)) -> Pixels {
-    baseline_below_middle(cx, reference.0, reference.1) - baseline_below_middle(cx, text.0, text.1)
 }
 
 /// The row centers the chevron on its rotation axis in both states.

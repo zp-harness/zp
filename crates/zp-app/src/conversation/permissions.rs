@@ -586,11 +586,10 @@ impl ConversationView {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .px_3()
-                .py_2p5()
-                .border_t_1()
+                .mt_1()
+                .pl_3()
+                .border_l_2()
                 .border_color(accent)
-                .bg(accent.opacity(0.06))
                 .child(
                     div()
                         .flex()
@@ -629,10 +628,6 @@ impl ConversationView {
                 .when_some(request.command.clone(), |this, command| {
                     this.child(
                         div()
-                            .px_2()
-                            .py_1p5()
-                            .rounded(px(4.))
-                            .bg(colors.code_background)
                             .font_family(mono.clone())
                             .text_size(px(12.))
                             .child(format!(
@@ -643,11 +638,8 @@ impl ConversationView {
                 })
                 .when_some(approval.preview.clone(), |this, preview| {
                     let hidden = preview.rows.len().saturating_sub(PREVIEW_ROWS);
-                    this.child(
+                    this.child(render::file_preview(
                         div()
-                            .rounded(px(4.))
-                            .overflow_hidden()
-                            .bg(colors.code_background)
                             .children(preview.rows.iter().take(PREVIEW_ROWS).map(|row| {
                                 render_unified_row(
                                     row,
@@ -666,7 +658,8 @@ impl ConversationView {
                                         .child(format!("… {hidden} more lines")),
                                 )
                             }),
-                    )
+                        cx,
+                    ))
                 })
                 .when(request.tool_name != "acp", |card| {
                     card.child(

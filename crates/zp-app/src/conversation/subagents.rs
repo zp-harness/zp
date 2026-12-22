@@ -18,15 +18,16 @@ use zp_core::subagents::{RunLog, SPAWN_AGENT_TOOL, Status as SubagentStatus, TOO
 use super::ConversationView;
 use super::disclosure::collapsible;
 use super::render::{
-    ICON_OPEN_DIFF, ICON_REVERT, INLINE_DIFF_ROWS, OUTPUT_PREVIEW_LINES, ghost_button, icon_button,
-    id, styled_file_text, subagent_stats, thinking_label, tool_header, wrappable_error,
+    ICON_OPEN_DIFF, ICON_REVERT, INLINE_DIFF_ROWS, ToolPhase, disclosure_body, ghost_button,
+    icon_button, id, is_file_tool, subagent_stats, thinking_label, tool_body, tool_header,
+    tool_output, wrappable_error,
 };
 use super::transcript::ToolStatus;
 use crate::diff_view::{DiffColors, Gutters, render_unified_row};
 use crate::markdown::{IdGen, MarkdownStyle, render_markdown};
 use crate::store::AppSettings;
 use crate::theme::ActiveTheme;
-use crate::ui::{TAB_WIDTH, TERMINAL_TAB_WIDTH, disclosure_icon, expand_tabs};
+use crate::ui::{TAB_WIDTH, expand_tabs};
 
 /// Width of the side panel with subagent runs.
 const PANEL_WIDTH: f32 = 460.0;
@@ -41,6 +42,21 @@ struct SubagentState {
     color: Rgba,
     /// Queued or running.
     active: bool,
+}
+
+fn run_task(text: &str, cx: &gpui::App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    div()
+        .debug_selector(|| "subagent-run-task".into())
+        .px_2p5()
+        .py_2()
+        .rounded(px(10.))
+        .bg(gpui::Hsla::from(colors.accent).opacity(0.10))
+        .text_size(px(13.))
+        .text_color(colors.text)
+        .whitespace_normal()
+        .child(text.to_owned())
+        .into_any_element()
 }
 
 impl ConversationView {
@@ -566,7 +582,7 @@ impl ConversationView {
                     .tooltip(crate::ui::tooltip(task))
                     .cursor_pointer()
                     .text_size(px(12.))
-                    .when(selected, |tab| tab.bg(colors.background))
+                    .when(selected, |tab| tab.bg(colors.surface_hover))
                     .when(!selected, |tab| {
                         tab.text_color(colors.text_muted)
                             .hover(|s| s.bg(colors.surface_hover))
@@ -639,7 +655,7 @@ impl ConversationView {
                             .w(px(PANEL_WIDTH))
                             .max_w(gpui::relative(0.5))
                             .border_l_1()
-                            .border_color(colors.border)
+                            .border_color(gpui::Hsla::from(colors.border).opacity(0.65))
                     }
                 })
                 .h_full()
@@ -675,11 +691,10 @@ impl ConversationView {
                 .child(
                     div()
                         .h(px(46.))
-                        .px_2()
+                        .px_3()
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .bg(colors.surface)
                         .child(
                             div()
                                 .id("subagent-tabs")
@@ -750,10 +765,11 @@ impl ConversationView {
             .flex()
             .flex_col()
             .gap_1()
-            .px_4()
-            .py_3()
+            .mx_4()
+            .pt_1()
+            .pb_3()
             .border_b_1()
-            .border_color(colors.border)
+            .border_color(gpui::Hsla::from(colors.border).opacity(0.65))
             .text_size(px(12.))
             .when_some(report, |summary, report| {
                 let access = if report.writes {
@@ -772,7 +788,9 @@ impl ConversationView {
                                 .truncate()
                                 .flex_1()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(report.model),
+                                .id("subagent-run-model")
+                                .child(crate::ui::model_display_name(&report.model).to_owned())
+                                .tooltip(crate::ui::tooltip(report.model)),
                         )
                         .child(
                             svg()
@@ -800,10 +818,8 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// A run with no transcript (recorded before transcripts were kept, or lost): its
-    /// card's summary and conclusion.
+    /// Reconstruct the task and result when no full transcript was saved.
     fn render_run_fallback(&self, call_id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let row = self.transcript.row_of_tool(call_id)?;
         let call = self
             .sibling_subagents(call_id)
             .into_iter()
@@ -813,9 +829,20 @@ impl ConversationView {
         let output = self
             .transcript
             .thread_output(call_id)
-            .unwrap_or(&state.output)
-            .to_owned();
-        Some(self.render_subagent_body(row, &call, &output, &report, cx))
+            .unwrap_or(&state.output);
+        let task = call.arguments["task"]
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .children(task.map(|text| run_task(text, cx)))
+                .child(self.render_subagent_result(&call, output, &report, cx))
+                .into_any_element(),
+        )
     }
 
     /// What the subagent did, like the main transcript: its task, then each response
@@ -838,19 +865,7 @@ impl ConversationView {
                         .filter_map(zp_ai::UserContent::as_text)
                         .collect::<Vec<_>>()
                         .join("\n");
-                    items.push(
-                        div()
-                            .debug_selector(|| "subagent-run-task".into())
-                            .px_2p5()
-                            .py_2()
-                            .rounded(px(10.))
-                            .bg(gpui::Hsla::from(colors.accent).opacity(0.10))
-                            .text_size(px(13.))
-                            .text_color(colors.text)
-                            .whitespace_normal()
-                            .child(text.trim().to_owned())
-                            .into_any_element(),
-                    );
+                    items.push(run_task(text.trim(), cx));
                 }
                 AgentMessage::Llm(Message::Assistant(response)) => {
                     items.push(
@@ -981,18 +996,14 @@ impl ConversationView {
             .unwrap_or_else(|| AppSettings::transcript(cx).thinking().expanded(live));
         let openness = self.disclosures.openness(key.clone(), expanded, cx);
         let body = collapsible(&openness, || {
-            Some(
+            Some(disclosure_body(
                 div()
-                    .pt_1()
-                    .pl_3()
-                    .border_l_2()
-                    .border_color(colors.border)
                     .text_size(px(12.))
                     .text_color(colors.text_muted)
                     .whitespace_normal()
-                    .child(expand_tabs(text, TAB_WIDTH).into_owned())
-                    .into_any_element(),
-            )
+                    .child(expand_tabs(text, TAB_WIDTH).into_owned()),
+                colors.border,
+            ))
         });
         div()
             .flex()
@@ -1024,20 +1035,21 @@ impl ConversationView {
         let colors = cx.theme().colors.clone();
         let key = format!("run-tool/{parent}/{}", call.id);
         let partial = log.running.get(&call.id);
-        let (status, status_color) = match (result, partial) {
-            (Some(result), _) if result.is_error => ("failed", colors.error),
-            (Some(_), _) => ("done", colors.success),
-            (None, Some(_)) => ("running…", colors.accent),
-            (None, None) if !log.done => ("pending", colors.text_muted),
-            (None, None) => ("stopped", colors.text_muted),
+        let phase = match (result, partial) {
+            (Some(result), _) if result.is_error => ToolPhase::Notice("Failed", colors.error),
+            (Some(_), _) => ToolPhase::Done,
+            (None, Some(_)) => ToolPhase::Running,
+            (None, None) if !log.done => ToolPhase::Notice("Pending", colors.text_muted),
+            (None, None) => ToolPhase::Notice("Stopped", colors.text_muted),
         };
-        let running = result.is_none() && partial.is_some();
+        let running = matches!(phase, ToolPhase::Running);
         let change = result
             .filter(|result| !result.is_error)
             .and_then(|result| result.details.as_ref())
             .and_then(RecordedChange::from_details);
         let display = AppSettings::transcript(cx);
-        let kind = if change.is_some() || matches!(call.name.as_str(), "edit" | "write") {
+        let file = is_file_tool(call, change.is_some());
+        let kind = if file {
             display.file_edits()
         } else if call.name == "bash" {
             display.commands()
@@ -1052,136 +1064,71 @@ impl ConversationView {
             .unwrap_or_else(|| failed || kind.expanded(running));
         let openness = self.disclosures.openness(key.clone(), expanded, cx);
         let body = collapsible(&openness, || {
-            if let Some(change) = &change
+            let content = if let Some(change) = &change
                 && let Ok(diff) = &*self.tool_diff(&key, change)
             {
                 let colors = DiffColors::of(cx);
                 let hidden = diff.rows.len().saturating_sub(INLINE_DIFF_ROWS);
-                return Some(
-                    div()
-                        .border_t_1()
-                        .border_color(cx.theme().colors.border)
-                        .bg(cx.theme().colors.code_background)
-                        .children(diff.rows.iter().take(INLINE_DIFF_ROWS).map(|row| {
-                            render_unified_row(row, &colors, Gutters::estimate(&diff.diff), None)
-                        }))
-                        .when(hidden > 0, |rows| {
-                            rows.child(
-                                div()
-                                    .px_3()
-                                    .py_0p5()
-                                    .text_size(px(12.))
-                                    .text_color(cx.theme().colors.text_muted)
-                                    .child(format!("… {hidden} more lines")),
-                            )
-                        })
-                        .into_any_element(),
-                );
-            }
-            let output: String = match (result, partial) {
-                (Some(result), _) => result
-                    .content
-                    .iter()
-                    .filter_map(zp_ai::UserContent::as_text)
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                (None, Some(partial)) => partial.clone(),
-                (None, None) => String::new(),
+                div()
+                    .children(diff.rows.iter().take(INLINE_DIFF_ROWS).map(|row| {
+                        render_unified_row(row, &colors, Gutters::estimate(&diff.diff), None)
+                    }))
+                    .when(hidden > 0, |rows| {
+                        rows.child(
+                            div()
+                                .py_0p5()
+                                .text_size(px(12.))
+                                .text_color(cx.theme().colors.text_muted)
+                                .child(format!("… {hidden} more lines")),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                let output: String = match (result, partial) {
+                    (Some(result), _) => result
+                        .content
+                        .iter()
+                        .filter_map(zp_ai::UserContent::as_text)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    (None, Some(partial)) => partial.clone(),
+                    (None, None) => String::new(),
+                };
+                let status = result.map(|result| {
+                    if result.is_error {
+                        ToolStatus::Error
+                    } else {
+                        ToolStatus::Done
+                    }
+                });
+                tool_output(call, &output, status, cx)
             };
-            Some(run_tool_output(call, &output, result.is_some(), failed, cx))
+            Some(tool_body(content, file, cx))
         });
         let toggle_key = key.clone();
         div()
             .debug_selector(|| "subagent-run-tool".into())
             .flex()
             .flex_col()
-            .rounded(px(10.))
-            .when(expanded || openness.moving, |s| s.bg(colors.surface))
             .overflow_hidden()
             .child(
                 tool_header(
                     ElementId::Name(key.into()),
                     call,
-                    (status, status_color),
+                    phase,
                     change.as_ref(),
                     expanded,
+                    openness.value,
                     cx,
                 )
-                .child(disclosure_icon(openness.value, colors.text_muted))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.run_expanded.insert(toggle_key.clone(), !expanded);
                     cx.notify();
                 })),
             )
-            .when_some(body, |s, body| s.child(div().mx_1().mb_1().child(body)))
+            .children(body)
             .into_any_element()
     }
-}
-
-/// A tool's output in the run: the first (or, for commands, last) lines.
-fn run_tool_output(
-    call: &ToolCall,
-    output: &str,
-    finished: bool,
-    failed: bool,
-    cx: &Context<ConversationView>,
-) -> AnyElement {
-    let colors = cx.theme().colors.clone();
-    let lines: Vec<&str> = output.lines().collect();
-    let (shown, note) = if lines.len() <= OUTPUT_PREVIEW_LINES {
-        (lines.join("\n"), None)
-    } else if call.name == "bash" {
-        let hidden = lines.len() - OUTPUT_PREVIEW_LINES;
-        (
-            lines[hidden..].join("\n"),
-            Some(format!("… {hidden} earlier lines")),
-        )
-    } else {
-        (
-            lines[..OUTPUT_PREVIEW_LINES].join("\n"),
-            Some(format!(
-                "… {} more lines",
-                lines.len() - OUTPUT_PREVIEW_LINES
-            )),
-        )
-    };
-    let tab_width = if call.name == "bash" {
-        TERMINAL_TAB_WIDTH
-    } else {
-        TAB_WIDTH
-    };
-    let shown = expand_tabs(&shown, tab_width).into_owned();
-    let empty = shown.trim().is_empty();
-    let read = call.name == "read" && finished && !failed;
-    div()
-        .px_2p5()
-        .py_1p5()
-        .border_t_1()
-        .border_color(colors.border)
-        .bg(colors.code_background)
-        .font_family(cx.theme().metrics.mono_font.clone())
-        .text_size(px(11.))
-        .when(call.name == "bash", |this| {
-            this.children(
-                note.clone()
-                    .map(|note| div().text_color(colors.text_muted).child(note)),
-            )
-        })
-        .child(if empty {
-            div()
-                .text_color(colors.text_muted)
-                .child(if finished { "(no output)" } else { "…" })
-        } else if read {
-            div().child(styled_file_text(call, shown, cx.theme().is_dark))
-        } else {
-            div()
-                .when(failed, |this| this.text_color(colors.error))
-                .child(shown)
-        })
-        .when(call.name != "bash", |this| {
-            this.children(note.map(|note| div().text_color(colors.text_muted).child(note)))
-        })
-        .into_any_element()
 }
 
 /// Only calls that start a task own a card. Later thread operations update it.

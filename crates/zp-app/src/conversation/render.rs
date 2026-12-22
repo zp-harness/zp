@@ -31,8 +31,8 @@ use crate::selectable_text::SelectableText;
 use crate::store::AppSettings;
 use crate::theme::ActiveTheme;
 use crate::ui::{
-    COMPOSER_CARD_RADIUS, COMPOSER_MIN_HEIGHT, TAB_WIDTH, TERMINAL_TAB_WIDTH, baseline_shift,
-    disclosure_icon, expand_tabs, model_display_name, ui_font,
+    COMPOSER_CARD_RADIUS, COMPOSER_MIN_HEIGHT, TAB_WIDTH, TERMINAL_TAB_WIDTH, disclosure_icon,
+    expand_tabs, model_display_name,
 };
 use zp_core::settings::BlockDisplay;
 use zp_core::subagents::Status as SubagentStatus;
@@ -40,13 +40,13 @@ use zp_core::subagents::Status as SubagentStatus;
 /// Readable width of the transcript and composer.
 const CONTENT_WIDTH: f32 = 820.0;
 /// Lines of tool output shown in an expanded card.
-pub(super) const OUTPUT_PREVIEW_LINES: usize = 30;
+const OUTPUT_PREVIEW_LINES: usize = 30;
 /// Limits the work of drawing a streamed file preview, including long single lines.
 const LIVE_FILE_PREVIEW_BYTES: usize = 8 * 1024;
 /// Lines of a subagent's conclusion shown before "Show all".
 const SUBAGENT_PREVIEW_LINES: usize = 24;
 
-pub(super) fn styled_file_text(call: &ToolCall, text: String, dark: bool) -> StyledText {
+fn styled_file_text(call: &ToolCall, text: String, dark: bool) -> StyledText {
     let path = call.arguments["path"].as_str();
     let highlights = crate::markdown::highlight::highlight(path, &text, dark);
     let styled = StyledText::new(text);
@@ -229,131 +229,305 @@ fn turn_line_counts(added: usize, removed: usize, cx: &App) -> Div {
         )
 }
 
-/// A shared label and icon for tool calls in the chat and in a delegated run.
-/// Keep custom tool names verbatim so similarly named integrations remain distinct.
-fn tool_identity(name: &str) -> (&str, &'static [u8]) {
-    match name {
-        "read" => ("Read", include_bytes!("../../../../assets/icons/file.svg")),
-        "edit" => ("Edit", ICON_EDIT),
-        "write" => (
-            "Write",
-            include_bytes!("../../../../assets/icons/compose.svg"),
-        ),
-        "apply_patch" => ("Patch", include_bytes!("../../../../assets/icons/diff.svg")),
-        "bash" => (
-            "Bash",
-            include_bytes!("../../../../assets/icons/square-terminal.svg"),
-        ),
-        "exec_command" => (
-            "Run",
-            include_bytes!("../../../../assets/icons/square-terminal.svg"),
+#[derive(Clone, Copy)]
+pub(super) enum ToolPhase {
+    Done,
+    Running,
+    Notice(&'static str, Rgba),
+}
+
+/// Describe the action in the transcript. Keep identifiers and raw arguments in the tooltip.
+fn tool_title<'a>(
+    call: &'a ToolCall,
+    phase: ToolPhase,
+    change: Option<&RecordedChange>,
+    target: &'a str,
+) -> (&'a str, &'a str, &'static [u8]) {
+    use ToolPhase::{Done, Running};
+    let verb = |base, active, past| match phase {
+        Done => past,
+        Running => active,
+        ToolPhase::Notice(..) => base,
+    };
+    let file = include_bytes!("../../../../assets/icons/file.svg");
+    let terminal = include_bytes!("../../../../assets/icons/square-terminal.svg");
+    let search = include_bytes!("../../../../assets/icons/search.svg");
+    let agents = include_bytes!("../../../../assets/icons/session-tree.svg");
+    let message = include_bytes!("../../../../assets/icons/message.svg");
+    match call.name.as_str() {
+        "read" => (verb("Read", "Reading", "Read"), target, file),
+        "write" | "edit" | "apply_patch" => {
+            if change.is_some_and(RecordedChange::is_creation) {
+                (
+                    "Created",
+                    target,
+                    include_bytes!("../../../../assets/icons/compose.svg"),
+                )
+            } else if change.is_some_and(RecordedChange::is_deletion) {
+                (
+                    "Deleted",
+                    target,
+                    include_bytes!("../../../../assets/icons/trash-2.svg"),
+                )
+            } else if call.name == "write" && change.is_none() {
+                (verb("Write", "Writing", "Wrote"), target, ICON_EDIT)
+            } else {
+                (verb("Edit", "Editing", "Edited"), target, ICON_EDIT)
+            }
+        }
+        "bash" | "exec_command" => (
+            verb("Run", "Running", "Ran"),
+            target.strip_prefix("$ ").unwrap_or(target),
+            terminal,
         ),
         "write_stdin" => (
-            "Terminal",
-            include_bytes!("../../../../assets/icons/square-terminal.svg"),
+            verb("Terminal", "Using terminal", "Used terminal"),
+            target,
+            terminal,
         ),
-        "grep" => (
-            "Search",
-            include_bytes!("../../../../assets/icons/search.svg"),
-        ),
-        "find" => (
-            "Find",
-            include_bytes!("../../../../assets/icons/search.svg"),
+        "find" | "grep" => (
+            verb("Search for", "Searching for", "Searched for"),
+            target,
+            search,
         ),
         "ls" => (
-            "List",
+            verb("List", "Listing", "Listed"),
+            target,
             include_bytes!("../../../../assets/icons/folder.svg"),
         ),
-        "ask" => (
-            "Ask",
-            include_bytes!("../../../../assets/icons/message.svg"),
+        "ask" => {
+            let multiple = call.arguments["questions"]
+                .as_array()
+                .is_some_and(|qs| qs.len() > 1);
+            let label = if multiple {
+                verb("Questions", "Asking questions", "Asked questions")
+            } else {
+                verb("Question", "Asking a question", "Asked a question")
+            };
+            (label, "", message)
+        }
+        "todo" => (
+            verb("Task list", "Updating task list", "Updated task list"),
+            "",
+            include_bytes!("../../../../assets/icons/check.svg"),
         ),
-        _ => (name, include_bytes!("../../../../assets/icons/command.svg")),
+        "wait_agent" => (
+            verb("Wait for", "Waiting for", "Waited for"),
+            target.strip_prefix("all: ").unwrap_or(target),
+            agents,
+        ),
+        "send_agent_input" => (
+            verb("Send input to", "Sending input to", "Sent input to"),
+            call.arguments["agent_id"].as_str().unwrap_or_default(),
+            agents,
+        ),
+        "close_agent" => (verb("Close", "Closing", "Closed"), target, agents),
+        // Preserve unknown tool names so similarly named integrations remain distinct.
+        name => (
+            name,
+            target,
+            include_bytes!("../../../../assets/icons/command.svg"),
+        ),
     }
+}
+
+/// Both transcripts show the tail of command output and the start of other results.
+pub(super) fn tool_output(
+    call: &ToolCall,
+    output: &str,
+    status: Option<ToolStatus>,
+    cx: &App,
+) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let lines: Vec<&str> = output.lines().collect();
+    let (shown, note) = if lines.len() <= OUTPUT_PREVIEW_LINES {
+        (lines.join("\n"), None)
+    } else if call.name == "bash" {
+        let hidden = lines.len() - OUTPUT_PREVIEW_LINES;
+        (
+            lines[hidden..].join("\n"),
+            Some(format!("… {hidden} earlier lines")),
+        )
+    } else {
+        (
+            lines[..OUTPUT_PREVIEW_LINES].join("\n"),
+            Some(format!(
+                "… {} more lines",
+                lines.len() - OUTPUT_PREVIEW_LINES
+            )),
+        )
+    };
+    let tab_width = if call.name == "bash" {
+        TERMINAL_TAB_WIDTH
+    } else {
+        TAB_WIDTH
+    };
+    let shown = expand_tabs(&shown, tab_width).into_owned();
+    let empty = shown.trim().is_empty();
+    let read_output = call.name == "read" && status == Some(ToolStatus::Done);
+    let (before, after) = if call.name == "bash" {
+        (note, None)
+    } else {
+        (None, note)
+    };
+    div()
+        .font_family(cx.theme().metrics.mono_font.clone())
+        .text_color(colors.text_muted)
+        .text_size(px(12.))
+        .when_some(before, |this, note| {
+            this.child(div().text_color(colors.text_muted).child(note))
+        })
+        .child(if empty {
+            div().text_color(colors.text_muted).child(
+                if matches!(status, None | Some(ToolStatus::Running)) {
+                    "…"
+                } else {
+                    "(no output)"
+                },
+            )
+        } else if read_output {
+            div()
+                .debug_selector(|| "tool-read-output".into())
+                .text_color(colors.text)
+                .child(styled_file_text(call, shown, cx.theme().is_dark))
+        } else {
+            div()
+                .when(matches!(status, Some(ToolStatus::Error)), |this| {
+                    this.text_color(colors.error)
+                })
+                .child(shown)
+        })
+        .when_some(after, |this, note| {
+            this.child(div().text_color(colors.text_muted).child(note))
+        })
+        .into_any_element()
 }
 
 pub(super) fn tool_header(
     id: ElementId,
     call: &ToolCall,
-    status: (&'static str, Rgba),
+    phase: ToolPhase,
     change: Option<&RecordedChange>,
     expanded: bool,
+    openness: f32,
     cx: &App,
 ) -> gpui::Stateful<Div> {
     let colors = &cx.theme().colors;
-    let (name, icon) = tool_identity(&call.name);
-    let target = zp_tools::describe_call(&call.name, &call.arguments, 160);
-    let target = expand_tabs(&target, TAB_WIDTH).into_owned();
-    let (label, color) = status;
-    let mono = cx.theme().metrics.mono_font.clone();
-    let shift = baseline_shift(
-        cx,
-        (&ui_font(), px(12.5)),
-        (&gpui::font(mono.clone()), px(12.)),
-    );
-    div()
+    let raw = zp_tools::describe_call(&call.name, &call.arguments, 160);
+    let raw = expand_tabs(&raw, TAB_WIDTH);
+    let (name, target, icon) = tool_title(call, phase, change, &raw);
+    let (label, tint) = match phase {
+        ToolPhase::Running => ("running", colors.accent),
+        ToolPhase::Done => ("done", colors.text_muted),
+        ToolPhase::Notice(label, _) => (label, colors.text_muted),
+    };
+    // Shape both fonts in one line so they share one pixel-snapped baseline.
+    let title = if target.is_empty() {
+        StyledText::new(name.to_owned())
+    } else {
+        let target = zp_tools::shorten(target, 72);
+        let text = format!("{name}\u{2002}{target}");
+        let args = text.len() - target.len()..text.len();
+        StyledText::new(text)
+            .with_highlights([(
+                args.clone(),
+                gpui::HighlightStyle {
+                    color: Some(gpui::Hsla::from(colors.text).opacity(0.82)),
+                    ..Default::default()
+                },
+            )])
+            .with_font_family_overrides([(args, cx.theme().metrics.mono_font.clone())])
+    };
+    disclosure_row()
         .id(id)
+        .debug_selector(|| "tool-header".into())
         .role(gpui::accesskit::Role::Button)
         .aria_expanded(expanded)
-        .aria_label(format!("{} {target} · {label}", call.name))
-        .tooltip(crate::ui::tooltip(format!("{}  {target}", call.name)))
+        .aria_label(format!("{} {raw} · {label}", call.name))
+        .tooltip(crate::ui::tooltip(format!("{}  {raw}", call.name)))
+        .cursor_pointer()
+        .child(disclosure_label(icon, title, tint))
+        .child(disclosure_icon(openness, colors.text_muted))
+        .child(div().flex_1())
+        .when_some(change, |row, change| {
+            row.child(turn_line_counts(change.added, change.removed, cx))
+        })
+        .map(|row| match phase {
+            ToolPhase::Notice(text, color) => row.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(color)
+                    .flex_shrink_0()
+                    .child(text),
+            ),
+            _ => row,
+        })
+}
+
+fn disclosure_row() -> Div {
+    div()
         .flex()
         .items_center()
-        .gap_2()
-        .px_2p5()
-        .min_h(px(32.))
-        .rounded(px(8.))
-        .cursor_pointer()
-        .text_size(px(12.5))
-        .hover(|s| s.bg(colors.surface_hover))
+        .min_h(px(ACTION_SIZE))
+        .gap_1p5()
+        .text_size(px(12.))
+}
+
+fn disclosure_label(icon: &'static [u8], title: impl IntoElement, tint: Rgba) -> Div {
+    div()
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap_1p5()
+        .text_color(tint)
         .child(
             svg()
                 .data(icon)
-                .size(px(15.))
+                .size(px(14.))
                 .flex_shrink_0()
-                .text_color(colors.text_muted),
+                .text_color(tint),
         )
+        .child(div().min_w_0().truncate().child(title))
+}
+
+/// Thinking and plain tool output share a left rule and text inset.
+pub(super) fn disclosure_body(content: impl IntoElement, color: Rgba) -> AnyElement {
+    div()
+        .pt_1()
+        .child(div().pl_3().border_l_2().border_color(color).child(content))
+        .into_any_element()
+}
+
+/// A file preview occupies the full header width, without the text block's left rule.
+pub(super) fn file_preview(content: impl IntoElement, cx: &App) -> Div {
+    div()
+        .debug_selector(|| "tool-file-preview".into())
+        .w_full()
+        .p_2()
+        .rounded(px(10.))
+        .bg(cx.theme().colors.surface)
         .child(
             div()
-                .min_w_0()
-                .max_w(px(150.))
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(name.to_owned()),
+                .debug_selector(|| "tool-file-preview-content".into())
+                .rounded(px(4.))
+                .overflow_hidden()
+                .child(content),
         )
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .truncate()
-                .relative()
-                .top(shift)
-                .font_family(mono)
-                .text_size(px(12.))
-                .text_color(colors.text_muted)
-                .child(target),
-        )
-        .map(|header| {
-            if let Some(change) = change {
-                header.child(turn_line_counts(change.added, change.removed, cx))
-            } else if label == "done" {
-                header.child(
-                    svg()
-                        .data(ICON_CHECK)
-                        .size(px(14.))
-                        .flex_shrink_0()
-                        .text_color(color),
-                )
-            } else {
-                header.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(color)
-                        .flex_shrink_0()
-                        .child(label),
-                )
-            }
-        })
+}
+
+pub(super) fn is_file_tool(call: &ToolCall, changed_file: bool) -> bool {
+    changed_file || matches!(call.name.as_str(), "edit" | "write")
+}
+
+pub(super) fn tool_body(content: AnyElement, file: bool, cx: &App) -> AnyElement {
+    if file {
+        div()
+            .pt_1()
+            .child(file_preview(content, cx))
+            .into_any_element()
+    } else {
+        disclosure_body(content, cx.theme().colors.border)
+    }
 }
 
 pub(super) fn thinking_label(live: bool, openness: f32, cx: &App) -> Div {
@@ -363,19 +537,12 @@ pub(super) fn thinking_label(live: bool, openness: f32, cx: &App) -> Div {
     } else {
         colors.text_muted
     };
-    div()
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .text_color(tint)
-        .text_size(px(12.))
-        .child(
-            svg()
-                .data(include_bytes!("../../../../assets/icons/activity.svg"))
-                .size(px(14.))
-                .text_color(tint),
-        )
-        .child(if live { "Thinking…" } else { "Thinking" })
+    disclosure_row()
+        .child(disclosure_label(
+            include_bytes!("../../../../assets/icons/activity.svg"),
+            if live { "Thinking…" } else { "Thinking" },
+            tint,
+        ))
         .child(disclosure_icon(openness, tint))
 }
 
@@ -834,6 +1001,9 @@ impl ConversationView {
                 .child(label)
         });
         if show_progress {
+            if !self.questions.is_empty() {
+                return None;
+            }
             return Some(
                 slot.justify_between()
                     .child(self.progress.clone())
@@ -1176,20 +1346,13 @@ impl ConversationView {
             .openness(format!("thinking-{row}-{block}"), expanded, cx);
         let body = collapsible(&openness, || {
             (!text.is_empty()).then(|| {
-                div()
-                    .pt_1()
-                    .child(
-                        div()
-                            .pl_3()
-                            .border_l_2()
-                            .border_color(colors.border)
-                            .text_color(colors.text_muted)
-                            .child(gpui::Text::new(
-                                id(format!("thinking-text-{row}"), block),
-                                expand_tabs(text, TAB_WIDTH).into_owned().into(),
-                            )),
-                    )
-                    .into_any_element()
+                disclosure_body(
+                    div().text_color(colors.text_muted).child(gpui::Text::new(
+                        id(format!("thinking-text-{row}"), block),
+                        expand_tabs(text, TAB_WIDTH).into_owned().into(),
+                    )),
+                    colors.border,
+                )
             })
         });
         div()
@@ -1271,7 +1434,7 @@ impl ConversationView {
         };
         let display = AppSettings::transcript(cx);
         let subagent = super::subagents::is_card(&call.name);
-        let mut kind = if changed_file || matches!(call.name.as_str(), "write" | "edit") {
+        let mut kind = if is_file_tool(call, changed_file) {
             display.file_edits()
         } else if call.name == "bash" {
             display.commands()
@@ -1323,75 +1486,42 @@ impl ConversationView {
         let colors = cx.theme().colors.clone();
         let state = self.transcript.tool(&call.id);
         let status = state.map(|state| state.status);
-        let is_subagent = super::subagents::is_card(&call.name);
-        let subagent = is_subagent
-            .then(|| self.subagent_report(&call.id))
-            .flatten();
-        let subagent_status = subagent.as_ref().map(|report| report.status);
+        if let Some(question) = self.render_questions(&call.id, cx) {
+            return question;
+        }
         let change = state
             .filter(|state| state.status == ToolStatus::Done)
             .and_then(|state| state.details.as_ref())
             .and_then(RecordedChange::from_details);
         let log = self.change_log();
-        // A subagent allowed to edit records each file it changed under its call.
-        let subagent_changed = is_subagent && !log.tool_changes(&call.id).is_empty();
-        let reverted = (change.is_some() || subagent_changed) && log.tool_reverted(&call.id);
+        let reverted = change.is_some() && log.tool_reverted(&call.id);
         let revertible = !reverted
-            && (change
+            && change
                 .as_ref()
-                .is_some_and(|change| !change.before.same_as(&change.after))
-                || (subagent_changed && !log.tool_revert_targets(&call.id).is_empty()));
+                .is_some_and(|change| !change.before.same_as(&change.after));
         let expanded = self.tool_is_expanded(row, call, change.is_some(), cx);
         let openness = self
             .disclosures
             .openness(format!("tool-{}", call.id), expanded, cx);
 
         let approval = self.render_approval(&call.id, cx);
-        let question = self.render_questions(&call.id, cx);
-        let (status_text, status_color) = match (status, subagent_status) {
-            _ if approval.is_some() => ("awaiting approval", colors.warning),
-            _ if question.is_some() => ("waiting for you", colors.accent),
-            // Checked by the review model before it runs.
-            _ if self.is_reviewing(&call.id) => ("reviewing…", colors.accent),
-            (_, Some(SubagentStatus::Queued)) => ("queued", colors.text_muted),
-            (_, Some(SubagentStatus::Truncated)) => ("truncated", colors.warning),
-            (_, Some(SubagentStatus::Cancelled)) => ("cancelled", colors.text_muted),
-            (_, Some(SubagentStatus::TimedOut)) => ("timed out", colors.warning),
-            (_, Some(SubagentStatus::RequestLimit)) => ("request limit", colors.warning),
-            (None, _) if is_subagent && !self.is_busy() => ("interrupted", colors.text_muted),
-            (None, _) => ("pending", colors.text_muted),
-            (Some(ToolStatus::Running), _) => ("running…", colors.accent),
-            (Some(ToolStatus::Done), _) => ("done", colors.success),
-            (Some(ToolStatus::Error), _) => ("failed", colors.error),
+        let phase = match status {
+            _ if approval.is_some() => ToolPhase::Notice("Needs approval", colors.warning),
+            _ if self.is_reviewing(&call.id) => ToolPhase::Notice("Reviewing…", colors.accent),
+            None => ToolPhase::Notice("Pending", colors.text_muted),
+            Some(ToolStatus::Running) => ToolPhase::Running,
+            Some(ToolStatus::Done) => ToolPhase::Done,
+            Some(ToolStatus::Error) => ToolPhase::Notice("Failed", colors.error),
         };
         let call_id = call.id.clone();
         let header = tool_header(
             ElementId::Name(format!("tool-{}", call.id).into()),
             call,
-            (status_text, status_color),
+            phase,
             change.as_ref().filter(|_| approval.is_none()),
             expanded,
+            openness.value,
             cx,
-        )
-        .when_some(
-            subagent_status.filter(|status| status.is_active()),
-            |header, _| {
-                let id = call.id.clone();
-                header.child(
-                    ghost_button(
-                        ElementId::Name(format!("cancel-subagent-{id}").into()),
-                        "Cancel",
-                        cx,
-                    )
-                    .debug_selector(|| "subagent-cancel".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        if let Some(coding) = &this.coding {
-                            coding.cancel_subagent(&id);
-                        }
-                    })),
-                )
-            },
         )
         .when(reverted, |header| {
             header.child(
@@ -1419,33 +1549,13 @@ impl ConversationView {
                 })),
             )
         })
-        .when(subagent_changed, |header| {
-            let call_id = call.id.clone();
-            header.child(
-                icon_button(
-                    ElementId::Name(format!("open-diff-{call_id}").into()),
-                    ICON_OPEN_DIFF,
-                    "Open diff",
-                    cx,
-                )
-                .debug_selector(|| "tool-open-diff".into())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.open_subagent_diff(&call_id, 0, cx);
-                })),
-            )
-        })
         .when(revertible, |header| {
             let call_id = call.id.clone();
             header.child(
                 icon_button(
                     ElementId::Name(format!("revert-tool-{call_id}").into()),
                     ICON_REVERT,
-                    if is_subagent {
-                        "Revert the subagent's changes"
-                    } else {
-                        "Revert this edit"
-                    },
+                    "Revert this edit",
                     cx,
                 )
                 .debug_selector(|| "tool-revert".into())
@@ -1460,27 +1570,21 @@ impl ConversationView {
                 })),
             )
         })
-        .child(disclosure_icon(openness.value, colors.text_muted))
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(&call_id, row, expanded, cx)));
 
-        let waiting = approval.is_some() || question.is_some();
+        let waiting = approval.is_some();
         let content = collapsible(&openness, || {
-            self.render_tool_body(row, call, change.as_ref(), waiting, question.is_some(), cx)
+            self.render_tool_body(call, change.as_ref(), waiting, cx)
+                .map(|body| tool_body(body, is_file_tool(call, change.is_some()), cx))
         });
 
         div()
             .flex()
             .flex_col()
-            .rounded(px(10.))
-            .when(expanded || openness.moving || waiting, |s| {
-                s.bg(colors.surface)
-            })
-            .when(waiting, |s| s.border_1().border_color(status_color))
             .overflow_hidden()
             .child(header)
             .children(approval)
-            .children(question)
-            .when_some(content, |s, body| s.child(div().mx_1().mb_1().child(body)))
+            .children(content)
             .into_any_element()
     }
 
@@ -1488,23 +1592,13 @@ impl ConversationView {
     /// tool's own details, or its output.
     fn render_tool_body(
         &self,
-        row: usize,
         call: &ToolCall,
         change: Option<&RecordedChange>,
         waiting: bool,
-        asking: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let colors = cx.theme().colors.clone();
-        let mono = cx.theme().metrics.mono_font.clone();
         let state = self.transcript.tool(&call.id);
         let status = state.map(|state| state.status);
-        if super::subagents::is_card(&call.name)
-            && let Some(state) = state
-            && let Some(report) = self.subagent_report(&call.id)
-        {
-            return Some(self.render_subagent_body(row, call, &state.output, &report, cx));
-        }
         if let Some(change) = change {
             return Some(self.render_inline_diff(&call.id, change, cx));
         }
@@ -1516,7 +1610,7 @@ impl ConversationView {
             return Some(Self::render_live_file_change(call, progress, cx));
         }
         let details = state
-            .filter(|state| state.status == ToolStatus::Done && !asking)
+            .filter(|state| state.status == ToolStatus::Done)
             .and_then(|state| state.details.as_ref())
             .and_then(|details| self.render_tool_details(&call.name, details, cx));
         if details.is_some() {
@@ -1524,70 +1618,7 @@ impl ConversationView {
         }
         (!waiting).then(|| {
             let output = state.map(|state| state.output.as_str()).unwrap_or_default();
-            let lines: Vec<&str> = output.lines().collect();
-            let (shown, note) = if lines.len() <= OUTPUT_PREVIEW_LINES {
-                (lines.join("\n"), None)
-            } else if call.name == "bash" {
-                let hidden = lines.len() - OUTPUT_PREVIEW_LINES;
-                (
-                    lines[hidden..].join("\n"),
-                    Some(format!("… {hidden} earlier lines")),
-                )
-            } else {
-                (
-                    lines[..OUTPUT_PREVIEW_LINES].join("\n"),
-                    Some(format!(
-                        "… {} more lines",
-                        lines.len() - OUTPUT_PREVIEW_LINES
-                    )),
-                )
-            };
-            let tab_width = if call.name == "bash" {
-                TERMINAL_TAB_WIDTH
-            } else {
-                TAB_WIDTH
-            };
-            let shown = expand_tabs(&shown, tab_width).into_owned();
-            let empty = shown.trim().is_empty();
-            let read_output = call.name == "read" && status == Some(ToolStatus::Done);
-            let (before, after) = match call.name.as_str() {
-                "bash" => (note, None),
-                "read" => (None, note),
-                _ => (None, None),
-            };
-            div()
-                .px_3()
-                .py_2()
-                .rounded(px(7.))
-                .bg(colors.code_background)
-                .font_family(mono)
-                .text_size(px(12.))
-                .when_some(before, |this, note| {
-                    this.child(div().text_color(colors.text_muted).child(note))
-                })
-                .child(if empty {
-                    div().text_color(colors.text_muted).child(
-                        if matches!(status, Some(ToolStatus::Running)) {
-                            "…"
-                        } else {
-                            "(no output)"
-                        },
-                    )
-                } else if read_output {
-                    div()
-                        .debug_selector(|| "tool-read-output".into())
-                        .child(styled_file_text(call, shown, cx.theme().is_dark))
-                } else {
-                    div()
-                        .when(matches!(status, Some(ToolStatus::Error)), |this| {
-                            this.text_color(colors.error)
-                        })
-                        .child(shown)
-                })
-                .when_some(after, |this, note| {
-                    this.child(div().text_color(colors.text_muted).child(note))
-                })
-                .into_any_element()
+            tool_output(call, output, status, cx)
         })
     }
 
@@ -1603,11 +1634,6 @@ impl ConversationView {
         };
         let preview = live_file_text(call).filter(|(text, _)| !text.is_empty());
         div()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(colors.border)
-            .bg(colors.code_background)
             .font_family(theme.metrics.mono_font.clone())
             .text_size(px(12.))
             .child(div().text_color(colors.text_muted).child(status.to_owned()))
@@ -1629,36 +1655,20 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// A subagent's card: its model and progress while it works; then what the run took
-    /// and its conclusion as Markdown (long conclusions start shortened).
-    pub(super) fn render_subagent_body(
+    /// A saved result without a run log. The panel already owns the summary and files.
+    pub(super) fn render_subagent_result(
         &self,
-        row: usize,
         call: &ToolCall,
         output: &str,
         report: &zp_core::subagents::Report,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let model = match &report.profile {
-            Some(profile) => format!("{profile} · {}", report.model),
-            None => report.model.clone(),
-        };
-        let model = if report.writes {
-            format!("{model} · can edit files and run commands")
-        } else {
-            model
-        };
         let body = div()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(colors.border)
             .flex()
             .flex_col()
-            .gap_1()
-            .text_size(px(12.))
-            .child(div().text_color(colors.text_muted).child(model));
+            .gap_2()
+            .text_size(cx.theme().metrics.font_size);
         if report.status.is_active() {
             return body
                 .child(self.render_subagent_progress(call, output, report, cx))
@@ -1685,14 +1695,7 @@ impl ConversationView {
                 .text_color(colors.text_muted)
                 .child(expand_tabs(&line, TAB_WIDTH).into_owned())
         });
-        let changed = self.render_subagent_changed_files(&call.id, cx);
-        let body = body
-            .children(
-                subagent_stats(report)
-                    .map(|stats| div().text_color(colors.text_muted).child(stats)),
-            )
-            .children(steps)
-            .children(changed);
+        let body = body.children(steps);
         let concluded = matches!(
             report.status,
             SubagentStatus::Completed | SubagentStatus::Truncated
@@ -1713,21 +1716,11 @@ impl ConversationView {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        // The call's block in the message, so selections across the row stay in order.
-        let block = self
-            .transcript
-            .assistant(row)
-            .and_then(|message| {
-                message.content.iter().position(
-                    |content| matches!(content, AssistantContent::ToolCall(c) if c.id == call.id),
-                )
-            })
-            .unwrap_or_default();
         let blocks = self.parsed_markdown(&shown, false);
         let mut ids = IdGen::new(
             format!("subagent-md-{}", call.id),
-            (row, block),
-            self.text_selection.clone(),
+            (0, 0),
+            self.subagent_selection.clone(),
         );
         let markdown = render_markdown(&blocks, &MarkdownStyle::from_theme(cx), &mut ids);
         let toggle = (lines > SUBAGENT_PREVIEW_LINES).then(|| {
@@ -1748,18 +1741,10 @@ impl ConversationView {
                     if !this.full_subagent_results.remove(&id) {
                         this.full_subagent_results.insert(id.clone());
                     }
-                    this.list_state.remeasure_items(row..row + 1);
                     cx.notify();
                 }))
         });
-        body.child(
-            div()
-                .pt_1()
-                .text_size(cx.theme().metrics.font_size)
-                .child(markdown),
-        )
-        .children(toggle)
-        .into_any_element()
+        body.child(markdown).children(toggle).into_any_element()
     }
 
     /// The files subagent call `call_id` changed, each opening the diff view.
@@ -1932,7 +1917,6 @@ impl ConversationView {
             div()
                 .id(ElementId::Name(format!("diff-more-{call_id}").into()))
                 .debug_selector(|| "tool-diff-more".into())
-                .px_3()
                 .py_0p5()
                 .text_size(px(12.))
                 .text_color(colors.text_muted)
@@ -1943,17 +1927,13 @@ impl ConversationView {
                     cx.listener(move |this, _, _, cx| this.open_tool_diff(&call_id, &change, cx)),
                 )
         };
-        let content = match &*self.tool_diff(call_id, change) {
+        match &*self.tool_diff(call_id, change) {
             Err(error) => div()
-                .px_3()
-                .py_2()
                 .text_size(px(12.))
                 .text_color(colors.text_muted)
                 .child(format!("The diff is not available: {error}"))
                 .into_any_element(),
             Ok(tool_diff) if tool_diff.diff.too_large => div()
-                .px_3()
-                .py_2()
                 .text_size(px(12.))
                 .text_color(colors.text_muted)
                 .child("The file is too large to compare.")
@@ -1974,13 +1954,7 @@ impl ConversationView {
                     .when(hidden > 0, |rows| rows.child(more(hidden)))
                     .into_any_element()
             }
-        };
-        div()
-            .border_t_1()
-            .border_color(colors.border)
-            .bg(colors.code_background)
-            .child(content)
-            .into_any_element()
+        }
     }
 
     // ----- composer --------------------------------------------------------------------

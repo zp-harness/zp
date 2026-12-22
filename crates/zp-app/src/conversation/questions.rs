@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, AppContext as _, Context, ElementId, Entity, Focusable as _, FontWeight,
     IntoElement, Window, div, prelude::*, px,
 };
-use gpui_elements::editable_text::{EditableTextState, StringStorage, text_input};
+use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
 use serde_json::Value;
 use zp_tools::{Answer, AskOutcome, Question, TodoList, TodoStatus};
 
@@ -28,7 +28,18 @@ pub struct QuestionCard {
     selected: Vec<Vec<bool>>,
     /// Typed answers, per question.
     texts: Vec<Entity<EditableTextState>>,
+    _input_changes: Vec<gpui::Subscription>,
     reply: Option<oneshot::Sender<Option<Vec<Answer>>>>,
+}
+
+impl QuestionCard {
+    fn has_answer(&self, cx: &gpui::App) -> bool {
+        self.selected.iter().flatten().any(|picked| *picked)
+            || self
+                .texts
+                .iter()
+                .any(|input| !input.read(cx).as_str().trim().is_empty())
+    }
 }
 
 impl ConversationView {
@@ -52,9 +63,13 @@ impl ConversationView {
 
     pub(super) fn add_questions(&mut self, pending: PendingQuestions, cx: &mut Context<Self>) {
         let questions = pending.request.questions;
-        let texts = questions
+        let texts: Vec<_> = questions
             .iter()
             .map(|_| cx.new(|cx| EditableTextState::new(StringStorage::default(), cx)))
+            .collect();
+        let input_changes = texts
+            .iter()
+            .map(|text| cx.subscribe(text, |_, _, _: &TextChanged, cx| cx.notify()))
             .collect();
         let selected = questions
             .iter()
@@ -72,6 +87,7 @@ impl ConversationView {
             questions,
             selected,
             texts,
+            _input_changes: input_changes,
             reply: Some(pending.reply),
         });
         self.progress
@@ -121,6 +137,9 @@ impl ConversationView {
         let Some(card) = self.questions.iter().find(|c| c.call_id == call_id) else {
             return;
         };
+        if !card.has_answer(cx) {
+            return;
+        }
         let answers = card
             .questions
             .iter()
@@ -178,9 +197,11 @@ impl ConversationView {
             .questions
             .iter()
             .find(|card| {
-                card.texts
-                    .iter()
-                    .any(|text| text.read(cx).focus_handle(cx).is_focused(window))
+                card.has_answer(cx)
+                    && card
+                        .texts
+                        .iter()
+                        .any(|text| text.read(cx).focus_handle(cx).is_focused(window))
             })
             .map(|card| card.call_id.clone());
         if let Some(call_id) = focused {
@@ -197,7 +218,7 @@ impl ConversationView {
         }
     }
 
-    /// The question card under an `ask` call waiting for the user.
+    /// A pending question is the interaction itself. Only completed calls need a disclosure.
     pub(super) fn render_questions(
         &self,
         call_id: &str,
@@ -205,133 +226,193 @@ impl ConversationView {
     ) -> Option<AnyElement> {
         let card = self.questions.iter().find(|c| c.call_id == call_id)?;
         let colors = cx.theme().colors.clone();
-        let accent = colors.accent;
-        let button = |id: &str, label: &'static str| {
-            div()
-                .id(ElementId::Name(format!("{id}-{call_id}").into()))
-                .debug_selector(|| format!("question-{id}"))
-                .px_2p5()
-                .py_1()
-                .rounded(px(4.))
-                .cursor_pointer()
-                .text_size(px(12.))
-                .border_1()
-                .border_color(colors.border)
-                .hover(|s| s.bg(colors.surface_hover))
-                .child(label)
-        };
         let single = card.questions.len() == 1;
+        let direct = single && !card.questions[0].multi_select;
+        let ready = card.has_answer(cx);
+        let skip = if single {
+            "Skip question"
+        } else {
+            "Skip questions"
+        };
         let questions = card.questions.iter().enumerate().map(|(q, question)| {
-            let options =
-                question.options.iter().enumerate().map(|(o, option)| {
-                    let picked = card.selected[q][o];
-                    let id = call_id.to_owned();
-                    div()
-                        .id(ElementId::Name(
-                            format!("question-option-{call_id}-{q}-{o}").into(),
-                        ))
-                        .debug_selector(move || format!("question-option-{q}-{o}"))
-                        .flex()
-                        .items_start()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(if picked { accent } else { colors.border })
-                        .when(picked, |this| this.bg(accent.opacity(0.1)))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(colors.surface_hover))
-                        .child(choice_mark(question.multi_select, picked, cx))
-                        .child(
+            let options = question.options.iter().enumerate().map(|(o, option)| {
+                let picked = card.selected[q][o];
+                let id = call_id.to_owned();
+                let mut text = expand_tabs(&option.label, TAB_WIDTH).into_owned();
+                let end = text.len();
+                if !option.description.is_empty() {
+                    text.push('\u{2003}');
+                    text.push_str(&expand_tabs(&option.description, TAB_WIDTH));
+                }
+                let label = gpui::StyledText::new(text).with_highlights([(
+                    0..end,
+                    gpui::HighlightStyle {
+                        color: Some(colors.text.into()),
+                        font_weight: Some(FontWeight::MEDIUM),
+                        ..Default::default()
+                    },
+                )]);
+                div()
+                    .id(ElementId::Name(
+                        format!("question-option-{call_id}-{q}-{o}").into(),
+                    ))
+                    .debug_selector(move || format!("question-option-{q}-{o}"))
+                    .group("answer-choice")
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label(option.label.clone())
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .mx(-px(4.))
+                    .px_1()
+                    .py_1p5()
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(colors.text_muted)
+                    .when(picked, |s| s.bg(colors.accent.opacity(0.10)))
+                    .hover(|s| s.bg(colors.surface_hover))
+                    .map(|row| {
+                        if direct {
+                            row.child(
+                                div()
+                                    .w(px(16.))
+                                    .flex_shrink_0()
+                                    .text_center()
+                                    .child(format!("{}.", o + 1)),
+                            )
+                        } else {
+                            row.child(choice_mark(question.multi_select, picked, cx))
+                        }
+                    })
+                    .child(div().flex_1().min_w_0().whitespace_normal().child(label))
+                    .when(direct, |row| {
+                        row.child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(expand_tabs(&option.label, TAB_WIDTH).into_owned())
-                                .when(!option.description.is_empty(), |this| {
-                                    this.child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(colors.text_muted)
-                                            .child(
-                                                expand_tabs(&option.description, TAB_WIDTH)
-                                                    .into_owned(),
-                                            ),
-                                    )
-                                }),
+                                .opacity(0.)
+                                .group_hover("answer-choice", |s| s.opacity(1.))
+                                .child(disclosure_icon(0., colors.text_muted)),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_question_option(&id, q, o, cx)
-                        }))
-                });
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.toggle_question_option(&id, q, o, cx);
+                        if direct {
+                            this.focus_composer(window, cx);
+                        }
+                    }))
+            });
             let placeholder = if question.options.is_empty() {
-                "Your answer"
+                "Type your answer…"
+            } else if !direct {
+                "Add a comment…"
             } else {
-                "Or type your own answer"
+                "Other answer…"
             };
+            let id = call_id.to_owned();
+            let dismiss = icon_button(
+                ElementId::Name(format!("dismiss-{id}").into()),
+                ICON_CLOSE,
+                skip,
+                cx,
+            )
+            .debug_selector(|| "question-dismiss".into())
+            .aria_label(skip)
+            .flex_shrink_0()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.dismiss_questions(&id, cx);
+                this.focus_composer(window, cx);
+            }));
             div()
                 .flex()
                 .flex_col()
                 .gap_1p5()
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(expand_tabs(&question.question, TAB_WIDTH).into_owned()),
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            gpui::svg()
+                                .data(include_bytes!("../../../../assets/icons/message.svg"))
+                                .mt(px(3.))
+                                .size(px(16.))
+                                .flex_shrink_0()
+                                .text_color(colors.accent),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(14.))
+                                .line_height(px(22.))
+                                .whitespace_normal()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(expand_tabs(&question.question, TAB_WIDTH).into_owned()),
+                        )
+                        .when(q == 0, |row| row.child(dismiss)),
                 )
-                .children(options)
-                .child(
-                    div().key_context("QuestionAnswer").child(
-                        text_input(ElementId::Name(
-                            format!("question-text-{call_id}-{q}").into(),
-                        ))
-                        .state(card.texts[q].downgrade())
-                        .placeholder(placeholder)
-                        .placeholder_color(gpui::Hsla::from(colors.text_muted))
-                        .caret_color(gpui::Hsla::from(colors.text))
-                        .w_full()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.background)
-                        .text_size(px(12.))
-                        .whitespace_nowrap(),
-                    ),
-                )
-        });
-        let id = call_id.to_owned();
-        let submit = button("submit", "Answer")
-            .bg(accent)
-            .text_color(colors.accent_text)
-            .border_color(accent)
-            .on_click(cx.listener(move |this, _, _, cx| this.answer_questions(&id, cx)));
-        let id = call_id.to_owned();
-        let dismiss = button("dismiss", "Skip")
-            .on_click(cx.listener(move |this, _, _, cx| this.dismiss_questions(&id, cx)));
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .px_3()
-                .py_2p5()
-                .border_t_1()
-                .border_color(accent)
-                .bg(accent.opacity(0.06))
+                .when(question.multi_select && !question.options.is_empty(), |s| {
+                    s.child(
+                        div()
+                            .pl_6()
+                            .text_size(px(12.))
+                            .text_color(colors.text_muted)
+                            .child("Select all that apply"),
+                    )
+                })
+                .when(!question.options.is_empty(), |s| {
+                    s.child(div().flex().flex_col().children(options))
+                })
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(colors.text_muted)
-                        .child(if single {
-                            "The agent has a question"
-                        } else {
-                            "The agent has some questions"
+                        .key_context("QuestionAnswer")
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .pl_2p5()
+                        .pr_1()
+                        .py_1()
+                        .bg(colors.surface)
+                        .rounded(px(8.))
+                        .child(
+                            text_input(ElementId::Name(
+                                format!("question-text-{call_id}-{q}").into(),
+                            ))
+                            .state(card.texts[q].downgrade())
+                            .placeholder(placeholder)
+                            .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                            .caret_color(gpui::Hsla::from(colors.text))
+                            .flex_1()
+                            .min_w_0()
+                            .py_1()
+                            .text_size(px(13.))
+                            .whitespace_nowrap(),
+                        )
+                        .when(direct, |row| {
+                            row.child(answer_button(call_id, true, ready, cx))
                         }),
                 )
+        });
+        Some(
+            div()
+                .debug_selector(|| "pending-questions".into())
+                .flex()
+                .flex_col()
+                .gap_4()
+                .p_3()
+                .rounded(px(COMPOSER_CARD_RADIUS))
+                .border_1()
+                .border_color(colors.border)
                 .children(questions)
-                .child(div().flex().gap_2().child(submit).child(dismiss))
+                .when(!direct, |s| {
+                    s.child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(answer_button(call_id, false, ready, cx)),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -345,15 +426,7 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let colors = cx.theme().colors.clone();
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(colors.border)
-            .text_size(px(13.));
+        let body = div().flex().flex_col().gap_1().text_size(px(13.));
         match tool {
             "todo" => {
                 let list = TodoList::from_details(details)?;
@@ -520,6 +593,59 @@ impl ConversationView {
     }
 }
 
+fn answer_button(
+    call_id: &str,
+    compact: bool,
+    ready: bool,
+    cx: &mut Context<ConversationView>,
+) -> impl IntoElement {
+    let colors = &cx.theme().colors;
+    let id = call_id.to_owned();
+    div()
+        .id(ElementId::Name(format!("submit-{call_id}").into()))
+        .debug_selector(|| "question-submit".into())
+        .role(gpui::accesskit::Role::Button)
+        .aria_label("Submit answer")
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .rounded(px(7.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(colors.text_muted)
+        .map(|button| {
+            if compact {
+                button
+                    .size(px(26.))
+                    .tooltip(crate::ui::tooltip("Submit answer (Enter)"))
+                    .child(
+                        gpui::svg()
+                            .data(include_bytes!("../../../../assets/icons/arrow-up.svg"))
+                            .size(px(15.))
+                            .text_color(if ready {
+                                colors.accent_text
+                            } else {
+                                colors.text_muted
+                            }),
+                    )
+            } else {
+                button.px_3().py_1p5().bg(colors.surface).child("Submit")
+            }
+        })
+        .when(ready, |button| {
+            button
+                .bg(colors.accent)
+                .text_color(colors.accent_text)
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.86))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.answer_questions(&id, cx);
+                    this.focus_composer(window, cx);
+                }))
+        })
+}
+
 /// A drawn radio button (single choice) or checkbox (multiple choice); symbol glyphs
 /// render inconsistently across fonts.
 fn choice_mark(multi: bool, picked: bool, cx: &Context<ConversationView>) -> impl IntoElement {
@@ -530,6 +656,7 @@ fn choice_mark(multi: bool, picked: bool, cx: &Context<ConversationView>) -> imp
         colors.text_muted
     };
     let mark = div()
+        .mx(px(1.))
         .mt(px(3.))
         .size(px(14.))
         .flex_shrink_0()
