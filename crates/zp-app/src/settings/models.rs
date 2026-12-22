@@ -7,7 +7,7 @@ use gpui::{AnyElement, App, Context, IntoElement, div, prelude::*, px};
 use zp_ai::{Model, ModelSource};
 use zp_core::model_catalog::{SyncOutcome, SyncReport};
 
-use super::{ButtonKind, SettingsWindow, ago, button, page_body, section, text_field};
+use super::{SettingsWindow, ago, page_body, text_field};
 use crate::store::AppModels;
 use crate::theme::ActiveTheme;
 
@@ -123,7 +123,7 @@ impl SettingsWindow {
     pub(super) fn render_models(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let app = cx.global::<AppModels>();
-        let running = app.sync.running;
+
         let last = app.sync.last.clone();
         let status = AppModels::catalog_cache(cx).map(|cache| cache.status(&app.models));
         let models_dev = match status.as_ref().and_then(|s| s.models_dev) {
@@ -132,79 +132,137 @@ impl SettingsWindow {
         };
         let rows = self.model_rows(cx);
         let count = rows.len();
+        let current = crate::store::AppSettings::get(cx).default_model.clone();
+        let columns = || {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .text_size(px(12.))
+        };
+        let column = |width| div().w(px(width)).flex_shrink_0().truncate();
         let list = div()
             .w_full()
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .children(rows.into_iter().map(|row| {
-                let badge = match row.source {
+            .border_1()
+            .border_color(colors.border)
+            .rounded(px(9.))
+            .overflow_hidden()
+            .child(
+                columns()
+                    .py_2()
+                    .bg(colors.surface)
+                    .text_color(colors.text_muted)
+                    .child(div().flex_1().pl_1().child("Model"))
+                    .child(column(54.).child("Context"))
+                    .child(column(108.).child("In / out per 1M"))
+                    .child(column(72.).child("Source"))
+                    .child(column(24.)),
+            )
+            .children(rows.into_iter().enumerate().map(|(index, row)| {
+                let selected = current.as_deref() == Some(row.id.as_str());
+                let color = match row.source {
                     ModelSource::BuiltIn => colors.text_muted,
                     ModelSource::ModelsDev => colors.accent,
-                    ModelSource::Upstream => colors.warning,
+                    ModelSource::Upstream => colors.success,
                 };
-                div()
-                    .h(px(28.))
-                    .flex_shrink_0()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_2()
-                    .border_b_1()
+                let source = if row.custom && row.source == ModelSource::BuiltIn {
+                    "custom"
+                } else {
+                    row.source.label()
+                };
+                columns()
+                    .border_t_1()
                     .border_color(colors.border)
-                    .text_size(px(12.))
-                    .child(div().flex_1().min_w_0().truncate().child(row.id.clone()))
+                    .py_2()
                     .child(
                         div()
-                            .w(px(180.))
-                            .truncate()
-                            .text_color(colors.text_muted)
-                            .child(row.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .w(px(50.))
-                            .text_color(colors.text_muted)
-                            .child(tokens(row.context)),
-                    )
-                    .child(
-                        div()
-                            .w(px(120.))
-                            .flex_shrink_0()
-                            .truncate()
-                            .text_color(colors.text_muted)
+                            .flex_1()
+                            .min_w_0()
+                            .pl_1()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(13.)).truncate().child(row.name))
                             .child(
-                                row.price
-                                    .map(|(i, o)| format!("${i:.2} / ${o:.2}"))
-                                    .unwrap_or_else(|| "—".into()),
+                                div()
+                                    .id(("model-id", index))
+                                    .text_color(colors.text_muted)
+                                    .truncate()
+                                    .tooltip(crate::ui::tooltip(row.id.clone()))
+                                    .child(row.id.clone()),
                             ),
                     )
+                    .child(column(54.).child(tokens(row.context)))
                     .child(
-                        div().w(px(84.)).flex().justify_end().child(
-                            div()
-                                .px_1()
-                                .rounded(px(3.))
-                                .text_size(px(10.))
-                                .border_1()
-                                .border_color(badge)
-                                .text_color(badge)
-                                .child(if row.custom && row.source == ModelSource::BuiltIn {
-                                    "custom"
-                                } else {
-                                    row.source.label()
-                                }),
+                        column(108.).child(
+                            row.price
+                                .map(|(i, o)| format!("${i:.2} / ${o:.2}"))
+                                .unwrap_or_else(|| "—".into()),
                         ),
                     )
+                    .child(column(72.).text_color(color).child(source))
+                    .child(
+                        div()
+                            .id(("set-default", index))
+                            .debug_selector(move || format!("set-default-{index}"))
+                            .size(px(24.))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .cursor_pointer()
+                            .rounded(px(5.))
+                            .hover(|s| s.bg(colors.surface_hover))
+                            .tooltip(crate::ui::tooltip(if selected {
+                                "Use last model instead"
+                            } else {
+                                "Set as default model"
+                            }))
+                            .child(
+                                super::navigation::line_icon("M12 2l3 6.4 7 .9-5.1 4.9 1.3 7L12 18l-6.2 3.2 1.3-7L2 9.3l7-.9z")
+                                    .size(px(15.))
+                                    .text_color(if selected {
+                                        colors.accent
+                                    } else {
+                                        colors.text_muted
+                                    }),
+                            )
+                            .when(selected, |s| {
+                                s.bg(gpui::Hsla::from(colors.accent).opacity(0.15))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_default_model((!selected).then(|| row.id.clone()), cx)
+                            })),
+                    )
             }));
-
+        let count_label = if count == 1 {
+            "1 model".to_owned()
+        } else {
+            format!("{count} models")
+        };
+        let empty = if self.model_search.read(cx).as_str().trim().is_empty() {
+            "Add a provider or refresh its model list to get started."
+        } else {
+            "No matching models."
+        };
+        let note = |text: String| {
+            div()
+                .text_size(px(12.))
+                .text_color(colors.text_muted)
+                .child(text)
+        };
         page_body()
-            .child(section(
-                "Model catalog",
-                "Built-in models are refreshed from models.dev (limits, prices, new models) and filtered by what each provider lists for your key. ZP refreshes in the background once a day.",
-                cx,
-            ))
-            .child(div().text_size(px(12.)).text_color(colors.text_muted).child(models_dev))
+            .child(div().flex().gap_3().items_center()
+                .child(div().flex_1().min_w_0().child(text_field(&self.model_search, "Search models or providers…",cx)))
+                .child(note(count_label)))
+            .when(count>0, |s|s.child(list))
+            .when(count==0,|s|s.child(note(empty.into()).py_4()))
+            .when(count>0,|s|s.child(note("Select a star to set the default model. Prices are per million input and output tokens.".into())))
+            .child(note(format!("Daily refresh · {models_dev}")))
             .when_some(last, |this, (at, report)| {
                 this.child(
                     div()
@@ -224,32 +282,6 @@ impl SettingsWindow {
                         })),
                 )
             })
-            .child(
-                div().flex().child(
-                    button(
-                        "refresh-all",
-                        if running { "Refreshing…" } else { "Refresh All" },
-                        ButtonKind::Normal,
-                        cx,
-                    )
-                    .when(!running, |this| {
-                        this.on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx)))
-                    }),
-                ),
-            )
-            .child(section(
-                "Available models",
-                "Models of the providers that have a key. Sources: built-in catalog, models.dev, or only the provider's own list.",
-                cx,
-            ))
-            .child(text_field(&self.model_search, "Search models…", cx))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(colors.text_muted)
-                    .child(format!("{count} models")),
-            )
-            .child(list)
             .into_any_element()
     }
 }

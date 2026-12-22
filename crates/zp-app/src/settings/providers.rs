@@ -14,6 +14,7 @@ use zp_core::acp::{AcpHarness, AcpSettings};
 use zp_core::model_catalog::SyncOutcome;
 use zp_core::settings::CustomProvider;
 
+use super::navigation::line_icon;
 use super::{ButtonKind, SettingsWindow, ago, button, input, page_body, secret_field, text_field};
 use crate::store::{AppModels, AppSettings};
 use crate::theme::ActiveTheme;
@@ -37,6 +38,7 @@ pub struct ProviderForm {
     /// The last "Test" of the endpoint's model list.
     test: Option<EndpointTest>,
     _test_task: Option<Task<()>>,
+    login_copied: bool,
     /// The dialog body's scroll position, to bring test results into view.
     scroll: ScrollHandle,
 }
@@ -77,6 +79,7 @@ impl ProviderForm {
             error: None,
             test: None,
             _test_task: None,
+            login_copied: false,
             scroll: ScrollHandle::new(),
         }
     }
@@ -85,7 +88,7 @@ impl ProviderForm {
     /// API, key, headers, models, model list), to scroll results into view.
     fn test_row(&self) -> usize {
         if self.acp.is_some() {
-            4
+            5
         } else if self.editing.is_some() {
             7
         } else {
@@ -562,9 +565,7 @@ impl SettingsWindow {
             &form.id
         };
         focus.read(cx).focus_handle(cx).focus(window, cx);
-        self.dialog_subscription = None;
-        self.dialog = Some(ProviderDialog::Custom(Box::new(form)));
-        cx.notify();
+        self.show_provider_form(form, cx);
     }
 
     pub fn open_acp_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -583,7 +584,23 @@ impl SettingsWindow {
             sandbox: false,
         });
         form.command.read(cx).focus_handle(cx).focus(window, cx);
-        self.dialog_subscription = None;
+        self.show_provider_form(form, cx);
+    }
+
+    fn show_provider_form(&mut self, form: ProviderForm, cx: &mut Context<Self>) {
+        self.dialog_subscription = form.acp.as_ref().map(|_| {
+            cx.subscribe(
+                &form.command,
+                |this, _, _: &gpui_elements::editable_text::TextChanged, cx| {
+                    if let Some(ProviderDialog::Custom(form)) = &mut this.dialog {
+                        form._test_task = None;
+                        form.test = None;
+                        form.error = None;
+                        cx.notify();
+                    }
+                },
+            )
+        });
         self.dialog = Some(ProviderDialog::Custom(Box::new(form)));
         cx.notify();
     }
@@ -733,6 +750,45 @@ impl SettingsWindow {
         cx.notify();
     }
 
+    fn confirm_removal(
+        &self,
+        id: String,
+        key_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (title, detail) = if key_only {
+            (
+                format!("Remove the API key for {id}?"),
+                "This removes the saved key from the system keychain.",
+            )
+        } else {
+            (
+                format!("Remove {id} from Providers?"),
+                "This removes its configuration, any saved API key and the cached model list. Existing conversations will be kept.",
+            )
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &title,
+            Some(detail),
+            &["Cancel", "Remove"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(1) {
+                let _ = this.update(cx, |this, cx| {
+                    if key_only {
+                        this.remove_key(&id, cx)
+                    } else {
+                        this.delete_provider(&id, cx)
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Removes custom provider `id` (with its key and cached model list).
     pub fn delete_provider(&mut self, id: &str, cx: &mut Context<Self>) {
         let result = AppSettings::update(cx, |settings| settings.providers.retain(|p| p.id != id))
@@ -786,46 +842,39 @@ impl SettingsWindow {
             .collect();
         let configured = self.configured_providers(cx);
 
-        let mut body = page_body().child(
-            div()
-                .pt_3()
-                .flex()
-                .items_start()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Configured providers"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(colors.text_muted)
-                                .child("Connect an account, API endpoint or local ACP agent."),
-                        ),
-                )
-                .child(
-                    button("add-provider", "Add Provider…", ButtonKind::Primary, cx).on_click(
-                        cx.listener(|this, _, window, cx| this.open_add_dialog(window, cx)),
-                    ),
-                ),
-        );
+        let mut body = page_body().gap_3();
         if configured.is_empty() {
             body = body.child(
                 div()
-                    .p_4()
-                    .rounded(px(8.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .py_8()
+                    .px_4()
+                    .rounded(px(10.))
                     .border_1()
                     .border_color(colors.border)
                     .text_color(colors.text_muted)
-                    .child("No provider is configured yet. Click Add Provider… to get started."),
+                    .child(
+                        super::Page::Providers
+                            .icon()
+                            .size(px(26.))
+                            .text_color(colors.accent),
+                    )
+                    .child(
+                        div()
+                            .text_color(colors.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Connect your first provider"),
+                    )
+                    .child("Add an account, a custom endpoint or a local ACP agent.")
+                    .child(
+                        button("connect-provider", "Add Provider", ButtonKind::Normal, cx)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_add_dialog(window, cx)),
+                            ),
+                    ),
             );
         }
         for (index, id) in configured.iter().enumerate() {
@@ -852,6 +901,7 @@ impl SettingsWindow {
             });
             let models_text = match listed {
                 Some(listed) => format!("{model_count} models · {listed}"),
+                None if model_count == 1 => "1 model".to_owned(),
                 None => format!("{model_count} models"),
             };
 
@@ -864,6 +914,8 @@ impl SettingsWindow {
                 provider.accepts_api_key() && (provider.requires_api_key() || is_custom);
             let actions = div()
                 .flex()
+                .flex_wrap()
+                .items_center()
                 .gap_1p5()
                 .when(can_sign_in, |this| {
                     this.child(
@@ -909,9 +961,9 @@ impl SettingsWindow {
                 .when(stored && !signed_in, |this| {
                     this.child(
                         button(("remove-key", index), "Remove Key", ButtonKind::Danger, cx)
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.remove_key(&remove_id, cx)),
-                            ),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.confirm_removal(remove_id.clone(), true, window, cx)
+                            })),
                     )
                 })
                 .when(provider.api_endpoint().is_some() && has_key, |this| {
@@ -926,11 +978,12 @@ impl SettingsWindow {
                             ButtonKind::Normal,
                             cx,
                         )
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| {
+                        .when(running, |b| b.opacity(0.6))
+                        .when(!running, |b| {
+                            b.on_click(cx.listener(move |this, _, _, cx| {
                                 this.refresh_provider(&refresh_id, cx)
-                            }),
-                        ),
+                            }))
+                        }),
                     )
                 })
                 .when(is_custom, |this| {
@@ -943,68 +996,101 @@ impl SettingsWindow {
                     )
                     .child(
                         button(("delete-provider", index), "Delete", ButtonKind::Danger, cx)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.delete_provider(&delete_id, cx)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.confirm_removal(delete_id.clone(), false, window, cx)
                             })),
                     )
                 });
 
+            let icon = if acp {
+                line_icon("M3 4h18v16H3zM7 9l3 3-3 3m6 0h4")
+            } else if is_custom {
+                super::Page::Mcp.icon()
+            } else {
+                super::Page::Providers.icon()
+            };
             let heading = div()
                 .flex()
-                .items_baseline()
-                .gap_2()
+                .items_center()
+                .gap_3()
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(provider.name().to_owned()),
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(36.))
+                        .rounded(px(9.))
+                        .bg(gpui::Hsla::from(colors.accent).opacity(0.12))
+                        .child(icon.size(px(19.)).text_color(colors.accent)),
                 )
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(14.))
+                                        .child(provider.name().to_owned()),
+                                )
+                                .when(is_custom, |s| {
+                                    s.child(
+                                        div()
+                                            .px_1p5()
+                                            .rounded(px(4.))
+                                            .text_size(px(11.))
+                                            .bg(colors.surface_hover)
+                                            .text_color(colors.text_muted)
+                                            .child(if acp { "ACP" } else { "Custom" }),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(colors.text_muted)
+                                .child(format!("{id}  ·  {models_text}")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
                         .text_size(px(12.))
                         .text_color(colors.text_muted)
-                        .child(id.clone()),
-                )
-                .when(is_custom, |this| {
-                    this.child(
-                        div()
-                            .self_center()
-                            .px_1()
-                            .rounded(px(3.))
-                            .text_size(px(10.))
-                            .bg(colors.code_background)
-                            .text_color(colors.text_muted)
-                            .child(if acp { "ACP" } else { "custom" }),
-                    )
-                })
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(if has_key {
-                            colors.success
-                        } else {
-                            colors.text_muted
-                        })
+                        .child(div().size(px(6.)).rounded_full().bg(
+                            if failure.is_some() || !has_key {
+                                colors.warning
+                            } else {
+                                colors.success
+                            },
+                        ))
                         .child(key_text),
                 );
-
             body = body.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1p5()
-                    .p_3()
-                    .rounded(px(8.))
+                    .gap_3()
+                    .px_4()
+                    .py_3()
+                    .rounded(px(10.))
                     .border_1()
                     .border_color(colors.border)
-                    .child(
-                        div().flex().flex_col().gap_0p5().child(heading).child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(colors.text_muted)
-                                .child(models_text),
-                        ),
-                    )
+                    .bg(gpui::Hsla::from(colors.surface).opacity(0.55))
+                    .child(heading)
                     .when_some(failure, |this, error| {
                         this.child(
                             div()
@@ -1013,14 +1099,25 @@ impl SettingsWindow {
                                 .child(format!("Model list refresh failed: {error}")),
                         )
                     })
-                    .child(actions),
+                    .when(
+                        needs_key
+                            || signed_in
+                            || can_sign_in
+                            || is_custom
+                            || (provider.api_endpoint().is_some() && has_key),
+                        |card| card.child(div().pl(px(48.)).child(actions)),
+                    ),
             );
         }
         body.into_any_element()
     }
 
     /// The dialog over the settings window, if open.
-    pub(super) fn render_provider_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_provider_dialog(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
         let theme = cx.theme();
         let colors = theme.colors.clone();
@@ -1041,7 +1138,7 @@ impl SettingsWindow {
             _ => None,
         };
         // Forms scroll their own fields (to bring rows into view); the rest scroll here.
-        let body = if footer.is_some() {
+        let body = if footer.is_some() || matches!(dialog, ProviderDialog::Choose { .. }) {
             content
         } else {
             div()
@@ -1061,8 +1158,8 @@ impl SettingsWindow {
                 .size_full()
                 .flex()
                 .justify_center()
-                .items_start()
-                .pt(px(72.))
+                .items_center()
+                .py_4()
                 .bg(gpui::rgba(0x0000_0088))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1075,15 +1172,15 @@ impl SettingsWindow {
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .w(px(560.))
-                        .max_h(px(560.))
+                        .max_h((window.viewport_size().height - px(32.)).min(px(560.)))
                         .flex()
                         .flex_col()
                         .gap_3()
-                        .p_4()
-                        .rounded(px(10.))
+                        .p_5()
+                        .rounded(px(13.))
                         .border_1()
                         .border_color(colors.border)
-                        .bg(colors.surface)
+                        .bg(colors.background)
                         .shadow_lg()
                         .text_size(font_size)
                         // Fields scroll; a form's buttons stay in view.
@@ -1102,7 +1199,7 @@ impl SettingsWindow {
             .gap_0p5()
             .child(
                 div()
-                    .text_size(theme.metrics.dialog_title_size())
+                    .text_size(px(17.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
@@ -1123,89 +1220,159 @@ impl SettingsWindow {
     ) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let providers = self.addable_providers(cx);
-        let row = |id: gpui::ElementId, name: String, detail: String| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .hover(|s| s.bg(colors.surface_hover))
-                .child(div().flex_1().child(name))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(colors.text_muted)
-                        .child(detail),
-                )
-        };
+        let query = filter.read(cx).as_str().trim().to_lowercase();
+        let matches = |words: &str| query.split_whitespace().all(|word| words.contains(word));
+        let acp = matches("local agent acp agy antigravity cli");
+        let custom = matches("custom endpoint openai compatible anthropic api");
+        let shortcut =
+            |id: &'static str, icon: gpui::Svg, title: &'static str, detail: &'static str| {
+                div()
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .p_3()
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.surface)
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(colors.accent))
+                    .child(icon.size(px(19.)).text_color(colors.accent))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(
+                                div()
+                                    .text_color(colors.text_muted)
+                                    .text_size(px(12.))
+                                    .child(detail),
+                            ),
+                    )
+            };
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(Self::dialog_title(
-                "Add a provider".into(),
-                "Choose a service, a local ACP agent or a custom endpoint.",
-                cx,
-            ))
-            .child(text_field(filter, "Search providers…", cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .when(
-                        "acp agy antigravity cli"
-                            .contains(&filter.read(cx).as_str().trim().to_lowercase()),
-                        |this| {
-                            this.child(
-                                row(
-                                    "choose-acp".into(),
-                                    "ACP…".into(),
-                                    AcpHarness::Agy.name().into(),
+            .min_h_0()
+            .gap_3()
+            .child(Self::dialog_title("Add a provider".into(), "", cx))
+            .child(text_field(filter, "Search by provider name or type…", cx))
+            .when(acp || custom, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .when(acp, |row| {
+                            row.child(
+                                shortcut(
+                                    "choose-acp",
+                                    line_icon("M3 4h18v16H3zM7 9l3 3-3 3m6 0h4"),
+                                    "Local agent · ACP",
+                                    "agy · Antigravity CLI",
                                 )
-                                .debug_selector(|| "choose-acp".into())
                                 .on_click(
                                     cx.listener(|this, _, window, cx| {
                                         this.open_acp_form(window, cx)
                                     }),
                                 ),
                             )
-                        },
-                    )
+                        })
+                        .when(custom, |row| {
+                            row.child(
+                                shortcut(
+                                    "choose-custom",
+                                    super::Page::Mcp.icon(),
+                                    "Custom endpoint",
+                                    "OpenAI or Anthropic API",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.open_provider_form(None, window, cx),
+                                )),
+                            )
+                        }),
+                )
+            })
+            .when(!acp && !custom && providers.is_empty(), |s| {
+                s.child(
+                    div()
+                        .py_4()
+                        .text_color(colors.text_muted)
+                        .child("No providers match your search."),
+                )
+            })
+            .when(!providers.is_empty(), |s| {
+                s.child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(colors.text_muted)
+                        .child("Services"),
+                )
+            })
+            .child(
+                div()
+                    .id("provider-services")
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .children(providers.into_iter().enumerate().map(
                         |(index, (id, name, configured))| {
-                            let detail = if configured {
-                                "configured".to_owned()
+                            let provider = cx.global::<AppModels>().models.provider(&id);
+                            let method = if configured {
+                                "Configured"
+                            } else if provider.as_ref().is_some_and(|p| p.oauth().is_some()) {
+                                if provider.is_some_and(|p| p.accepts_api_key()) {
+                                    "Sign in or API key"
+                                } else {
+                                    "Sign in"
+                                }
                             } else {
-                                id.clone()
+                                "API key"
                             };
-                            row(("choose-provider", index).into(), name, detail).on_click(
-                                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            div()
+                                .id(("choose-provider", index))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_2()
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(colors.surface_hover))
+                                .child(div().flex_1().child(name))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(if configured {
+                                            colors.success
+                                        } else {
+                                            colors.text_muted
+                                        })
+                                        .child(method),
+                                )
+                                .child(line_icon("M9 6l6 6-6 6").text_color(colors.text_muted))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     this.choose_provider(&id, window, cx)
-                                }),
-                            )
+                                }))
                         },
-                    ))
-                    .child(div().my_1().h(px(1.)).bg(colors.border))
-                    .child(
-                        row(
-                            "choose-custom".into(),
-                            "Custom endpoint…".into(),
-                            "OpenAI-compatible or Anthropic API".into(),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_provider_form(None, window, cx)
-                        })),
-                    ),
+                    )),
             )
             .child(
-                div().flex().justify_end().child(
-                    button("dialog-cancel", "Cancel", ButtonKind::Normal, cx)
-                        .on_click(cx.listener(|this, _, _, cx| this.close_dialog(cx))),
-                ),
+                div()
+                    .flex()
+                    .justify_end()
+                    .border_t_1()
+                    .border_color(colors.border)
+                    .pt_3()
+                    .child(
+                        button("dialog-cancel", "Cancel", ButtonKind::Normal, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.close_dialog(cx))),
+                    ),
             )
             .into_any_element()
     }
@@ -1623,7 +1790,11 @@ impl SettingsWindow {
                     if let Some(ProviderDialog::Custom(form)) = &mut this.dialog
                         && let Some(acp) = &mut form.acp
                     {
+                        if acp.harness == AcpHarness::ALL[index] {
+                            return;
+                        }
                         acp.harness = AcpHarness::ALL[index];
+                        form._test_task = None;
                         form.test = None;
                     }
                     cx.notify();
@@ -1641,6 +1812,7 @@ impl SettingsWindow {
                     && let Some(acp) = &mut form.acp
                 {
                     acp.sandbox = !acp.sandbox;
+                    form._test_task = None;
                     form.test = None;
                 }
                 cx.notify();
@@ -1656,10 +1828,19 @@ impl SettingsWindow {
                 .track_scroll(&form.scroll)
                 .gap_3()
                 .child(Self::dialog_title(
-                    "ACP provider".into(),
-                    "Sign in with `agy acp --login` first. agy manages the conversation and tools. ZP forwards your input and shows permission requests.",
+                    "Local agent · ACP".into(),
+                    "agy manages your session and tools. ZP forwards your messages and displays permission requests.",
                     cx,
                 ))
+                .child(div().flex().items_center().gap_2().px_3().py_2().rounded(px(7.)).bg(colors.surface)
+                    .child(div().text_color(colors.text_muted).text_size(px(12.)).child("Sign in from Terminal"))
+                    .child(div().flex_1().font_family(cx.theme().metrics.mono_font.clone()).child("agy acp --login"))
+                    .child(button("copy-acp-login",if form.login_copied {"Copied"} else {"Copy"}, ButtonKind::Normal,cx)
+                        .debug_selector(||"copy-acp-login".into()).on_click(cx.listener(|this,_,_,cx|{
+                            cx.write_to_clipboard(ClipboardItem::new_string("agy acp --login".into()));
+                            if let Some(ProviderDialog::Custom(form))=&mut this.dialog {form.login_copied = true;}
+                            cx.notify();
+                        }))))
                 .child(row("Harness", div().flex().child(harness).into_any_element()))
                 .child(row("Executable", executable.into_any_element()))
                 .child(row("Sandbox", sandbox.into_any_element()))
@@ -1785,7 +1966,9 @@ impl SettingsWindow {
             .flex()
             .flex_shrink_0()
             .gap_1p5()
-            .justify_end()
+            .pt_3()
+            .border_t_1()
+            .border_color(cx.theme().colors.border)
             .when(form.editing.is_none(), |this| {
                 this.child(
                     button("dialog-back", "Back", ButtonKind::Normal, cx).on_click(
@@ -1793,6 +1976,7 @@ impl SettingsWindow {
                     ),
                 )
             })
+            .child(div().flex_1())
             .child(
                 button("dialog-cancel", "Cancel", ButtonKind::Normal, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.close_dialog(cx))),

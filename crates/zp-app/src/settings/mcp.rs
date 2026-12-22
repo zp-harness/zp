@@ -39,25 +39,33 @@ impl SettingsWindow {
             .into_iter()
             .filter(|(_, hub)| !hub.statuses().is_empty() || !hub.errors().is_empty())
             .collect();
-        let mut body = page_body()
-            .child(section(
-                "MCP servers",
-                "Servers from ~/.zp/mcp.json (and a trusted project's .zp/mcp.json), in the mcpServers format other MCP clients use. Their tools are offered to the agent as mcp__server__tool; permissions apply as for other tools. Use /reload in a conversation after editing.",
-                cx,
-            ))
-            .child(
-                div().flex().gap_1p5().child(
-                    button("edit-mcp", "Edit mcp.json", ButtonKind::Normal, cx)
-                        .on_click(cx.listener(|this, _, _, cx| this.edit_mcp_config(cx))),
-                ),
-            );
+        let mut body = page_body().child(section(
+            "Server configuration",
+            "ZP reads ~/.zp/mcp.json and trusted projects’ .zp/mcp.json. Run /reload after editing. ACP agents manage their own tools.",
+            cx,
+        ));
         if hubs.is_empty() {
             body = body.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(colors.text_muted)
+                super::group(cx)
+                    .items_center()
+                    .gap_2()
+                    .p_6()
                     .child(
-                        "No servers in the open projects. Add them to mcp.json, then use /reload.",
+                        super::Page::Mcp
+                            .icon()
+                            .size(px(24.))
+                            .text_color(colors.text_muted),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("No servers in open projects"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(colors.text_muted)
+                            .child("Add a server to mcp.json to make its tools available."),
                     ),
             );
         }

@@ -7,6 +7,8 @@ mod jev;
 mod keybindings;
 mod mcp;
 mod models;
+mod navigation;
+mod profiles;
 pub(crate) mod providers;
 mod subagents;
 
@@ -23,7 +25,7 @@ use zp_core::settings::{BlockDisplay, PanelSide, ThemeChoice, TranscriptSettings
 use crate::review_model_picker::{Purpose, ReviewModelEvent, ReviewModelPicker};
 use crate::store::{AppModels, AppSettings};
 use crate::theme::ActiveTheme;
-use crate::ui::{CUSTOM_TITLE_BAR, checkbox, title_bar};
+use crate::ui::{CUSTOM_TITLE_BAR, title_bar};
 
 #[cfg(test)]
 pub use providers::EndpointTest;
@@ -31,7 +33,6 @@ pub use providers::ProviderDialog;
 
 const SETTINGS_SIZE: (f32, f32) = (980.0, 700.0);
 const SETTINGS_MIN_SIZE: (f32, f32) = (720.0, 480.0);
-const NAV_WIDTH: f32 = 190.0;
 
 /// A page of the settings window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +139,7 @@ impl Global for OpenSettings {}
 
 pub struct SettingsWindow {
     page: Page,
+    nav_search: Entity<EditableTextState>,
     /// A failed change, warning or progress note: the text and whether it is an error.
     notice: Option<(String, bool)>,
     /// The version info was just copied (shows a check on the copy button for a moment).
@@ -159,7 +161,9 @@ pub struct SettingsWindow {
     allow_commands: Entity<EditableTextState>,
     directories: Entity<EditableTextState>,
     subagent_form: subagents::SubagentForm,
+    profile_editor: Option<profiles::ProfileEditor>,
     // Keybindings
+    shortcut_search: Entity<EditableTextState>,
     recording: Option<&'static str>,
     _interceptor: Option<Subscription>,
     focus_handle: FocusHandle,
@@ -238,6 +242,8 @@ impl SettingsWindow {
         retry_failed_credentials(page, cx);
         let settings = AppSettings::get(cx).clone();
         let permissions = &settings.permissions;
+        let nav_search = input("", cx);
+        let shortcut_search = input("", cx);
         let model_filter = input("", cx);
         let model_search = input("", cx);
         let allow_commands = input(permissions.allow_commands.join("\n"), cx);
@@ -247,6 +253,14 @@ impl SettingsWindow {
             cx,
         );
         let subscriptions = vec![
+            cx.subscribe(
+                &shortcut_search,
+                |_, _, _: &gpui_elements::editable_text::TextChanged, cx| cx.notify(),
+            ),
+            cx.subscribe(
+                &nav_search,
+                |_, _, _: &gpui_elements::editable_text::TextChanged, cx| cx.notify(),
+            ),
             cx.subscribe(
                 &model_filter,
                 |_, _, _: &gpui_elements::editable_text::TextChanged, cx| cx.notify(),
@@ -266,6 +280,8 @@ impl SettingsWindow {
         window.focus(&focus_handle, cx);
         Self {
             page,
+            nav_search,
+            shortcut_search,
             notice: None,
             version_copied: None,
             model_menu_open: false,
@@ -281,6 +297,7 @@ impl SettingsWindow {
             allow_commands,
             directories,
             subagent_form,
+            profile_editor: None,
             recording: None,
             _interceptor: None,
             focus_handle,
@@ -297,6 +314,7 @@ impl SettingsWindow {
         retry_failed_credentials(page, cx);
         if self.page != page {
             self.page = page;
+            self.model_menu_open = false;
             self.notice = None;
             self.dialog = None;
             self.dialog_subscription = None;
@@ -305,6 +323,7 @@ impl SettingsWindow {
             self.commit_model_picker = None;
             self.commit_model_subscription = None;
             self.jev_form = None;
+            self.profile_editor = None;
             self.stop_recording();
         }
         cx.notify();
@@ -543,42 +562,57 @@ impl SettingsWindow {
 
     // ----- rendering -------------------------------------------------------------------
 
-    fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors.clone();
-        div()
-            .w(px(NAV_WIDTH))
-            .h_full()
+    fn render_heading(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let heading = div()
+            .px_6()
+            .h(px(64.))
             .flex_shrink_0()
             .flex()
-            .flex_col()
-            .gap_0p5()
-            .p_2()
-            .bg(colors.surface)
-            .border_r_1()
-            .border_color(colors.border)
-            .children(Page::ALL.into_iter().map(|page| {
-                let active = page == self.page;
+            .items_center()
+            .justify_between()
+            .child(
                 div()
-                    .id(page.label())
-                    .px_3()
-                    .py_1p5()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .when(active, |this| {
-                        this.bg(colors.surface_hover)
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!active, |this| this.text_color(colors.text_muted))
-                    .hover(|s| s.bg(colors.surface_hover).text_color(colors.text))
-                    .child(page.label())
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)))
-            }))
+                    .text_size(px(21.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.page.label()),
+            );
+        match self.page {
+            Page::Providers => heading.child(
+                button("add-provider", "+  Add Provider", ButtonKind::Primary, cx)
+                    .debug_selector(|| "add-provider".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.open_add_dialog(window, cx))),
+            ),
+            Page::Models => {
+                let running = cx.global::<AppModels>().sync.running;
+                heading.child(
+                    button(
+                        "refresh-all",
+                        if running {
+                            "Refreshing…"
+                        } else {
+                            "Refresh All"
+                        },
+                        ButtonKind::Normal,
+                        cx,
+                    )
+                    .when(!running, |b| {
+                        b.on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx)))
+                    }),
+                )
+            }
+            Page::Mcp => heading.child(
+                button("edit-mcp", "Edit mcp.json", ButtonKind::Normal, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.edit_mcp_config(cx))),
+            ),
+            _ => heading,
+        }
     }
 
-    fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_general(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let settings = AppSettings::get(cx).clone();
         let colors = cx.theme().colors.clone();
         let current = settings.default_model.clone();
+        let acp = AppModels::default_model(cx).is_some_and(|model| model.api == zp_ai::Api::Acp);
         let model_button = button(
             "default-model",
             format!(
@@ -590,6 +624,8 @@ impl SettingsWindow {
             ButtonKind::Normal,
             cx,
         )
+        .max_w(px(if compact { 245. } else { 340. }))
+        .truncate()
         .on_click(cx.listener(|this, _, window, cx| {
             this.model_menu_open = !this.model_menu_open;
             if this.model_menu_open {
@@ -619,7 +655,7 @@ impl SettingsWindow {
                 .collect();
             div()
                 .mt_1()
-                .w(px(420.))
+                .w_full()
                 .flex()
                 .flex_col()
                 .p_1()
@@ -680,92 +716,89 @@ impl SettingsWindow {
                 )
             })
             .or_else(|| {
-                AppModels::default_model(cx).map(|model| {
-                    let spec = model.qualified_id();
-                    format!("Default: {}", crate::ui::model_display_name(&spec))
-                })
+                AppModels::default_model(cx)
+                    .filter(|model| model.api != zp_ai::Api::Acp)
+                    .map(|model| {
+                        let spec = model.qualified_id();
+                        format!("Default: {}", crate::ui::model_display_name(&spec))
+                    })
             })
-            .unwrap_or_else(|| "Default model".to_owned());
-        page_body()
-            .child(section(
-                "Default model",
-                "The model new conversations start with. Each conversation can switch models.",
-                cx,
-            ))
-            .child(div().flex().flex_col().items_start().child(model_button).children(menu))
-            .child(section(
-                "Default thinking level",
-                "How much new conversations reason; models without that level use the closest one.",
-                cx,
-            ))
-            .child(div().flex().child(segmented(
-                "thinking",
-                levels.iter().map(|level| (level.as_str().to_owned(), *level == thinking)),
-                cx,
-                move |this, index, cx| this.set_default_thinking(levels[index], cx),
-            )))
-            .child(section(
-                "Prompt cache retention",
-                "How long providers keep the reused start of a conversation. Extended lasts longer (1 hour on Anthropic, 12–24 hours on OpenAI) at a higher price per cache write; Off skips cache writes, so every request pays the full input price.",
-                cx,
-            ))
-            .child(div().flex().child(segmented(
-                "cache-retention",
-                cache_choices.iter().map(|(label, value)| (label.to_string(), *value == cache_retention)),
-                cx,
-                move |this, index, cx| {
-                    let result = AppSettings::update(cx, |settings| {
-                        settings.cache_retention = Some(cache_choices[index].1);
-                    });
-                    this.report(result, cx);
-                },
-            )))
-            .child(section(
-                "Conversation titles",
-                "Ask a small, cheap model of the same provider for a short title after the first answer.",
-                cx,
-            ))
-            .child(div().flex().child(
-                checkbox("generate-titles", "Name conversations with a model", titles, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_generate_titles(!titles, cx))),
-            ))
-            .child(section(
-                "Commit message model",
-                "Writes a commit message for the changes when you press the star in the Git panel.",
-                cx,
-            ))
-            .child(div().flex().items_center().gap_2().child(
+            .unwrap_or_else(|| "Choose a model".to_owned());
+        let thinking_control = segmented(
+            "thinking",
+            levels
+                .iter()
+                .map(|level| (level.as_str().to_owned(), *level == thinking)),
+            cx,
+            move |this, index, cx| this.set_default_thinking(levels[index], cx),
+        )
+        .into_any_element();
+        let cache_control = segmented(
+            "cache-retention",
+            cache_choices
+                .iter()
+                .map(|(label, value)| (label.to_string(), *value == cache_retention)),
+            cx,
+            move |this, index, cx| {
+                let result = AppSettings::update(cx, |settings| {
+                    settings.cache_retention = Some(cache_choices[index].1);
+                });
+                this.report(result, cx);
+            },
+        )
+        .into_any_element();
+        let commit_control = div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap_1()
+            .child(
                 button(
                     "commit-model-button",
-                    format!("{} \u{25be}", commit_model_label),
+                    format!("{} ▾", commit_model_label),
                     ButtonKind::Normal,
                     cx,
                 )
                 .debug_selector(|| "commit-model-button".into())
-                .max_w_full()
+                .max_w(px(if compact { 245. } else { 340. }))
                 .truncate()
-                .on_click(cx.listener(|this, _, window, cx| this.open_commit_model_picker(window, cx))),
-            ))
-            .children(commit_model.is_some().then(|| {
-                div()
-                    .id("commit-model-default")
-                    .debug_selector(|| "commit-model-default".into())
-                    .text_size(px(11.))
-                    .text_color(colors.text_muted)
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(colors.text))
-                    .child("Use default model")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_commit_model(None, cx)))
-            }))
-            .child(section(
-                "Notifications",
-                "Tell me when a conversation I'm not looking at finishes or needs an approval.",
-                cx,
-            ))
-            .child(div().flex().child(
-                checkbox("notifications", "Show system notifications", notifications, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_notifications(!notifications, cx))),
-            ))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_commit_model_picker(window, cx)),
+                ),
+            )
+            .when(commit_model.is_some(), |this| {
+                this.child(
+                    div()
+                        .id("commit-model-default")
+                        .debug_selector(|| "commit-model-default".into())
+                        .text_size(px(12.))
+                        .text_color(colors.accent)
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .child("Use default model")
+                        .on_click(cx.listener(|this, _, _, cx| this.set_commit_model(None, cx))),
+                )
+            });
+        page_body()
+            .child(group_label("New conversations",cx))
+            .child(group(cx)
+                .child(preference("Default model", if acp { "ACP agents manage their own thinking and prompt cache." } else {"You can switch models in any conversation."},model_button,false,cx))
+                .when_some(menu,|box_,menu|box_.child(div().px_4().pb_3().child(menu)))
+                .child(divider(cx))
+                .child(preference("Thinking level","Models use the closest supported level.",thinking_control,compact,cx))
+                .child(divider(cx))
+                .child(preference("Prompt cache","Extended keeps prompts longer and may cost more. Off disables cache writes.",cache_control,compact,cx))
+            )
+            .child(group_label("Automation",cx))
+            .child(group(cx)
+                .child(preference("Generate titles","Name conversations after the first reply. Skipped for ACP agents.",
+                    toggle("generate-titles",titles,cx).on_click(cx.listener(move |this,_,_,cx|this.set_generate_titles(!titles,cx))),false,cx))
+                .child(divider(cx))
+                .child(preference("Commit message model","Used when you generate a message in the Git panel.",commit_control,false,cx))
+                .child(divider(cx))
+                .child(preference("System notifications","Notify me when a background conversation finishes or needs approval.",
+                    toggle("notifications",notifications,cx).on_click(cx.listener(move |this,_,_,cx|this.set_notifications(!notifications,cx))),false,cx))
+            )
             .into_any_element()
     }
 
@@ -793,7 +826,7 @@ impl SettingsWindow {
         page_body()
             .child(section(
                 "Default permission mode",
-                "Used by projects that do not choose their own mode (in the conversation's mode menu or `.zp/settings.json`).",
+                "Projects can override this in the conversation menu or .zp/settings.json.",
                 cx,
             ))
             .children(PermissionMode::ALL.into_iter().enumerate().map(|(index, mode)| {
@@ -817,7 +850,7 @@ impl SettingsWindow {
             )))
             .child(section(
                 "Review model",
-                "Model used to review tool calls.",
+                "Auto-review uses this model to assess tool calls.",
                 cx,
             ))
             .child(self.render_review_backend(backend, cx))
@@ -836,7 +869,7 @@ impl SettingsWindow {
             ))
             .child(section(
                 "Review thinking level",
-                "How much the review model reasons before deciding. Higher is more careful but slower and costlier; models without that level use the closest one.",
+                "Higher levels can take longer and cost more. Models use the closest supported level.",
                 cx,
             ))
             .child(div().flex().child(segmented(
@@ -847,7 +880,7 @@ impl SettingsWindow {
             ))))
             .child(section(
                 "Allowed commands",
-                "Command prefixes that run without asking, one per line (e.g. `cargo test`, `git status`). Destructive commands always ask.",
+                "Enter one command prefix per line. Destructive commands still require approval.",
                 cx,
             ))
             .child(text_block(&self.allow_commands, "One prefix per line, e.g. cargo test", cx))
@@ -872,77 +905,74 @@ impl SettingsWindow {
         let transcript = AppSettings::transcript(cx);
         let panels = AppSettings::panels(cx);
         let themes = [
-            (
-                ThemeChoice::System,
-                "System",
-                "Follow the system's light or dark appearance",
-            ),
-            (ThemeChoice::Dark, "Dark", "Always dark"),
-            (ThemeChoice::Light, "Light", "Always light"),
+            (ThemeChoice::System, "System"),
+            (ThemeChoice::Light, "Light"),
+            (ThemeChoice::Dark, "Dark"),
+        ];
+        let panels = [
+            (true, "panel-sessions", "Session list", panels.sessions()),
+            (false, "panel-changes", "Changes", panels.changes()),
         ];
         page_body()
-            .child(section("Theme", "", cx))
-            .children(
-                themes
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (theme, label, description))| {
-                        radio(("theme", index), label, description, theme == current, cx)
-                            .on_click(cx.listener(move |this, _, _, cx| this.set_theme(theme, cx)))
-                    }),
-            )
-            .child(section(
-                "Panel positions",
-                "Which side of the project window each panel is docked to. Panels on the same side sit next to each other, the session list outermost.",
-                cx,
-            ))
-            .children(
-                [
-                    (true, "panel-sessions", "Session list", panels.sessions()),
-                    (false, "panel-changes", "Changes", panels.changes()),
-                ]
-                .into_iter()
-                .map(|(sessions, id, label, current)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(div().w(px(110.)).flex_shrink_0().child(label))
-                        .child(segmented(
-                            id,
-                            PanelSide::ALL
-                                .iter()
-                                .map(|side| (side.label().to_owned(), *side == current)),
-                            cx,
-                            move |this, index, cx| {
-                                this.set_panel_side(sessions, PanelSide::ALL[index], cx)
-                            },
-                        ))
-                }),
-            )
-            .child(section(
-                "Conversation details",
-                "Default visibility of thinking and tool details. Failed tools start expanded.",
-                cx,
-            ))
-            .children(TranscriptBlock::ALL.into_iter().map(|block| {
-                let current = block.get(&transcript);
+            .child(group_label("Theme", cx))
+            .child(
                 div()
                     .flex()
-                    .items_center()
                     .gap_3()
-                    .child(div().w(px(110.)).flex_shrink_0().child(block.label()))
-                    .child(segmented(
-                        block.id(),
-                        BlockDisplay::ALL
+                    .children(
+                        themes
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, (theme, label))| {
+                                theme_option(index, theme, label, theme == current, cx).on_click(
+                                    cx.listener(move |this, _, _, cx| this.set_theme(theme, cx)),
+                                )
+                            }),
+                    ),
+            )
+            .child(group_label("Panel positions", cx))
+            .child(group(cx).children(panels.into_iter().enumerate().map(
+                |(index, (sessions, id, label, current))| {
+                    let control = segmented(
+                        id,
+                        PanelSide::ALL
                             .iter()
-                            .map(|display| (display.label().to_owned(), *display == current)),
+                            .map(|side| (side.label().to_owned(), *side == current)),
                         cx,
                         move |this, index, cx| {
-                            this.set_transcript_display(block, BlockDisplay::ALL[index], cx)
+                            this.set_panel_side(sessions, PanelSide::ALL[index], cx)
                         },
-                    ))
-            }))
+                    )
+                    .into_any_element();
+                    option_line(index, label, control, cx)
+                },
+            )))
+            .child(group_label("Conversation details", cx))
+            .child(
+                group(cx).children(TranscriptBlock::ALL.into_iter().enumerate().map(
+                    |(index, block)| {
+                        let current = block.get(&transcript);
+                        let control = segmented(
+                            block.id(),
+                            BlockDisplay::ALL
+                                .iter()
+                                .map(|display| (display.label().to_owned(), *display == current)),
+                            cx,
+                            move |this, index, cx| {
+                                this.set_transcript_display(block, BlockDisplay::ALL[index], cx)
+                            },
+                        )
+                        .into_any_element();
+                        option_line(index, block.label(), control, cx)
+                    },
+                )),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(cx.theme().colors.text_muted)
+                    .child("Failed tools always start expanded."),
+            )
             .into_any_element()
     }
 }
@@ -954,12 +984,12 @@ impl Focusable for SettingsWindow {
 }
 
 impl Render for SettingsWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme.colors.clone();
         let font_size = theme.metrics.font_size;
         let body = match self.page {
-            Page::General => self.render_general(cx),
+            Page::General => self.render_general(window.viewport_size().width < px(870.), cx),
             Page::Models => self.render_models(cx),
             Page::Providers => self.render_providers(cx),
             Page::Permissions => self.render_permissions(cx),
@@ -974,10 +1004,23 @@ impl Render for SettingsWindow {
             .id("settings")
             .key_context(if self.recording.is_some() {
                 "Keybindings"
+            } else if self.profile_editor.is_some() && self.review_model_picker.is_none() {
+                "ProfileEditor"
             } else {
                 "Settings"
             })
             .track_focus(&self.focus_handle)
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SearchSettings, window, cx| {
+                    if this.dialog.is_none()
+                        && this.profile_editor.is_none()
+                        && this.review_model_picker.is_none()
+                        && this.commit_model_picker.is_none()
+                    {
+                        this.nav_search.read(cx).focus_handle(cx).focus(window, cx);
+                    }
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &crate::actions::CancelRecording, _, cx| {
                     this.stop_recording();
@@ -985,8 +1028,12 @@ impl Render for SettingsWindow {
                 }),
             )
             .on_action(
-                cx.listener(|this, _: &crate::actions::CloseCompletion, _, cx| {
-                    this.close_dialog(cx);
+                cx.listener(|this, _: &crate::actions::CloseCompletion, window, cx| {
+                    if this.profile_editor.is_some() && this.review_model_picker.is_none() {
+                        this.close_profile_editor(window, cx);
+                    } else {
+                        this.close_dialog(cx);
+                    }
                 }),
             )
             .on_action(
@@ -1020,22 +1067,14 @@ impl Render for SettingsWindow {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.render_nav(cx))
+                    .child(self.render_nav(window, cx))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(
-                                div()
-                                    .px_6()
-                                    .pt_4()
-                                    .pb_2()
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.page.label()),
-                            )
+                            .child(self.render_heading(cx))
                             .when_some(notice, |this, (text, error)| {
                                 this.child(
                                     div()
@@ -1056,7 +1095,7 @@ impl Render for SettingsWindow {
                             })
                             .child(
                                 div()
-                                    .id("settings-page")
+                                    .id(("settings-page", self.page as usize))
                                     .flex_1()
                                     .min_h_0()
                                     .overflow_y_scroll()
@@ -1064,7 +1103,8 @@ impl Render for SettingsWindow {
                             ),
                     ),
             )
-            .children(self.render_provider_dialog(cx))
+            .children(self.render_provider_dialog(window, cx))
+            .children(self.render_profile_editor(window, cx))
             .children(self.review_model_picker.clone())
             .children(self.commit_model_picker.clone())
     }
@@ -1079,6 +1119,198 @@ pub(super) enum ButtonKind {
     Danger,
 }
 
+fn group_label(label: &'static str, cx: &App) -> gpui::Div {
+    div()
+        .pt_1()
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().colors.text)
+        .child(label)
+}
+
+fn group(cx: &App) -> gpui::Div {
+    let colors = &cx.theme().colors;
+    div()
+        .flex()
+        .flex_col()
+        .mb_2()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(colors.border)
+        .bg(gpui::Hsla::from(colors.surface).opacity(0.55))
+}
+
+fn divider(cx: &App) -> gpui::Div {
+    div()
+        .mx_4()
+        .h(px(1.))
+        .flex_shrink_0()
+        .bg(cx.theme().colors.border)
+}
+
+fn preference(
+    label: &'static str,
+    detail: &'static str,
+    control: impl IntoElement,
+    stacked: bool,
+    cx: &App,
+) -> gpui::Div {
+    div()
+        .flex()
+        .px_4()
+        .py_3()
+        .gap_3()
+        .when(stacked, |s| s.flex_col().items_start())
+        .when(!stacked, |s| s.items_center().justify_between())
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .min_w_0()
+                .when(!stacked, |s| s.flex_1())
+                .child(div().font_weight(FontWeight::MEDIUM).child(label))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(cx.theme().colors.text_muted)
+                        .child(detail),
+                ),
+        )
+        .child(control)
+}
+
+fn option_line(index: usize, label: &'static str, control: AnyElement, cx: &App) -> gpui::Div {
+    div().when(index > 0, |s| s.child(divider(cx))).child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_4()
+            .py_1p5()
+            .child(label)
+            .child(control),
+    )
+}
+
+fn toggle(id: &'static str, checked: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let colors = &cx.theme().colors;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .py_1()
+        .child(
+            div()
+                .w(px(34.))
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .px(px(3.))
+                .rounded_full()
+                .bg(if checked {
+                    colors.accent
+                } else {
+                    colors.text_muted
+                })
+                .when(checked, |s| s.justify_end())
+                .child(div().size(px(14.)).rounded_full().bg(colors.accent_text)),
+        )
+}
+
+fn theme_option(
+    index: usize,
+    theme: ThemeChoice,
+    label: &'static str,
+    selected: bool,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    use crate::theme::Theme;
+    let colors = cx.theme().colors.clone();
+    let light = Theme::light().colors;
+    let dark = Theme::dark().colors;
+    let (left, right) = match theme {
+        ThemeChoice::Light => (&light, &light),
+        ThemeChoice::Dark => (&dark, &dark),
+        ThemeChoice::System => (&light, &dark),
+    };
+    let bar = |width, color| {
+        div()
+            .w(gpui::relative(width))
+            .h(px(4.))
+            .rounded_full()
+            .bg(color)
+    };
+    let preview = div()
+        .flex()
+        .h(px(58.))
+        .rounded(px(5.))
+        .overflow_hidden()
+        .border_1()
+        .border_color(colors.border)
+        .child(
+            div()
+                .w(gpui::relative(0.33))
+                .bg(left.surface)
+                .flex()
+                .flex_col()
+                .p_2()
+                .gap_1p5()
+                .child(bar(0.7, left.text_muted))
+                .child(bar(1., left.accent))
+                .child(bar(0.8, left.border)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .p_2()
+                .gap_1p5()
+                .bg(right.background)
+                .child(bar(0.55, right.text_muted))
+                .child(bar(1., right.border))
+                .child(bar(0.8, right.border))
+                .child(bar(0.42, right.accent)),
+        );
+    div()
+        .id(("theme", index))
+        .debug_selector(move || format!("theme-{label}"))
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .p_2()
+        .rounded(px(9.))
+        .border_1()
+        .border_color(if selected {
+            colors.accent
+        } else {
+            colors.border
+        })
+        .when(selected, |s| {
+            s.bg(gpui::Hsla::from(colors.accent).opacity(0.08))
+        })
+        .cursor_pointer()
+        .hover(|s| s.border_color(colors.accent))
+        .child(preview)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_1()
+                .child(label)
+                .when(selected, |row| {
+                    row.child(navigation::line_icon("M4 12l5 5L20 6").text_color(colors.accent))
+                }),
+        )
+}
+
 fn page_body() -> gpui::Div {
     div().w_full().flex().flex_col().gap_2().px_6().pb_6()
 }
@@ -1086,7 +1318,7 @@ fn page_body() -> gpui::Div {
 pub(super) fn section(title: &str, description: &str, cx: &App) -> impl IntoElement {
     let colors = &cx.theme().colors;
     div()
-        .pt_3()
+        .pt_1()
         .flex()
         .flex_col()
         .gap_0p5()
@@ -1117,7 +1349,7 @@ pub(super) fn button(
         .flex_shrink_0()
         .px_3()
         .py_1()
-        .rounded(px(5.))
+        .rounded(px(6.))
         .cursor_pointer()
         .text_size(px(12.))
         .border_1()
@@ -1126,7 +1358,8 @@ pub(super) fn button(
         ButtonKind::Primary => base
             .bg(colors.accent)
             .border_color(colors.accent)
-            .text_color(colors.accent_text),
+            .text_color(colors.accent_text)
+            .hover(|s| s.opacity(0.86)),
         ButtonKind::Danger => base
             .border_color(colors.border)
             .text_color(colors.error)
@@ -1179,19 +1412,22 @@ fn radio(
         .gap_2()
         .px_3()
         .py_2()
-        .rounded(px(6.))
+        .rounded(px(9.))
         .border_1()
         .border_color(if selected {
             colors.accent
         } else {
             colors.border
         })
+        .when(selected, |s| {
+            s.bg(gpui::Hsla::from(colors.accent).opacity(0.07))
+        })
         .cursor_pointer()
         .hover(move |s| s.bg(colors.surface_hover))
         .child(
             div()
                 .mt(px(3.))
-                .size(px(12.))
+                .size(px(14.))
                 .flex_shrink_0()
                 .rounded_full()
                 .border_1()
@@ -1200,15 +1436,28 @@ fn radio(
                 } else {
                     colors.text_muted
                 })
-                .when(selected, |this| this.bg(colors.accent)),
+                .when(selected, |s| {
+                    s.p(px(2.))
+                        .child(div().size_full().rounded_full().bg(colors.accent))
+                }),
         )
         .child(
-            div().flex().flex_col().child(label.to_owned()).child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(colors.text_muted)
-                    .child(description.to_owned()),
-            ),
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(label.to_owned()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(colors.text_muted)
+                        .child(description.to_owned()),
+                ),
         )
 }
 
@@ -1233,15 +1482,20 @@ fn segmented(
             div()
                 .id((id, index))
                 .debug_selector(move || format!("{id}-{index}"))
-                .px_3()
+                .px_2p5()
                 .py_1()
-                .rounded(px(4.))
+                .rounded(px(5.))
                 .cursor_pointer()
                 .text_size(px(12.))
+                // Keep text metrics constant so switching segments never moves a boundary.
+                .font_weight(FontWeight::MEDIUM)
                 .when(selected, |this| {
-                    this.bg(colors.accent).text_color(colors.accent_text)
+                    this.bg(colors.surface_hover).text_color(colors.text)
                 })
-                .when(!selected, |this| this.hover(|s| s.bg(colors.surface_hover)))
+                .when(!selected, |this| {
+                    this.text_color(colors.text_muted)
+                        .hover(|s| s.text_color(colors.text))
+                })
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| on_select(this, index, cx)))
         }))

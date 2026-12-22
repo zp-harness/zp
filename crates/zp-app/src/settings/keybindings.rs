@@ -2,7 +2,7 @@
 
 use gpui::{AnyElement, Context, IntoElement, Keystroke, Window, div, prelude::*, px};
 
-use super::{ButtonKind, SettingsWindow, button, page_body, section};
+use super::{ButtonKind, SettingsWindow, button, page_body, text_field};
 use crate::actions::{shortcut_keys, shortcuts};
 use crate::store::AppSettings;
 use crate::theme::ActiveTheme;
@@ -103,15 +103,42 @@ impl SettingsWindow {
     pub(super) fn render_keybindings(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let overrides = AppSettings::get(cx).keybindings.clone();
-        let mut body = page_body().child(section(
-            "Shortcuts",
-            "Click Change and press the new keys. Esc cancels.",
-            cx,
-        ));
+        let query = self.shortcut_search.read(cx).as_str().trim().to_lowercase();
+        let mut body = page_body()
+            .child(text_field(
+                &self.shortcut_search,
+                "Search actions or shortcuts…",
+                cx,
+            ))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(colors.text_muted)
+                    .child("Click Change, then press the new shortcut. Press Esc to cancel."),
+            );
+        let mut found = false;
         for (index, shortcut) in shortcuts().into_iter().enumerate() {
             let action = shortcut.action;
             let recording = self.recording == Some(action);
             let keys = shortcut_keys(action, cx);
+            let binding = keys
+                .as_deref()
+                .map(shortcut_label)
+                .unwrap_or_else(|| "—".to_owned());
+            let searchable = format!(
+                "{} {} {}",
+                shortcut.label,
+                binding,
+                keys.as_deref().unwrap_or_default()
+            )
+            .to_lowercase();
+            if !query
+                .split_whitespace()
+                .all(|word| searchable.contains(word))
+            {
+                continue;
+            }
+            found = true;
             let changed = overrides.contains_key(action);
             body = body.child(
                 div()
@@ -135,12 +162,7 @@ impl SettingsWindow {
                                     .text_color(colors.accent)
                                     .child("Press keys…")
                             })
-                            .when(!recording, |this| {
-                                this.bg(colors.surface).child(match &keys {
-                                    Some(keys) => shortcut_label(keys),
-                                    None => "—".to_owned(),
-                                })
-                            }),
+                            .when(!recording, |this| this.bg(colors.surface).child(binding)),
                     )
                     .child(
                         button(("change-shortcut", index), "Change", ButtonKind::Normal, cx)
@@ -164,6 +186,14 @@ impl SettingsWindow {
                     ),
             );
         }
-        body.into_any_element()
+        body.when(!found, |s| {
+            s.child(
+                div()
+                    .py_3()
+                    .text_color(colors.text_muted)
+                    .child("No matching shortcuts."),
+            )
+        })
+        .into_any_element()
     }
 }

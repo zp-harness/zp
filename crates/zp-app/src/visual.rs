@@ -112,6 +112,54 @@ pub fn run(out: PathBuf) {
         models.set_provider(Arc::new(faux.clone()));
         AppModels::set(models, false, cx);
     });
+    if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("settings") {
+        settings_pages(&mut cx, &out);
+        use crate::settings::{Page, SettingsWindow};
+        cx.update(|cx| {
+            crate::store::AppSettings::update(cx, |settings| {
+                settings.theme = Some(zp_core::settings::ThemeChoice::Light);
+            })
+            .unwrap();
+        });
+        for page in [
+            Page::General,
+            Page::Providers,
+            Page::Models,
+            Page::Appearance,
+            Page::Permissions,
+        ] {
+            let window = cx
+                .open_offscreen_window(size(px(720.), px(480.)), |window, cx| {
+                    cx.new(|cx| SettingsWindow::new_on(page, window, cx))
+                })
+                .unwrap();
+            pump(&mut cx, Duration::from_millis(100));
+            cx.capture_screenshot(window.into())
+                .unwrap()
+                .save(out.join(format!("compact-{}.png", page.label())))
+                .unwrap();
+            if page == Page::Providers {
+                window
+                    .update(&mut cx, |view, window, cx| view.open_add_dialog(window, cx))
+                    .unwrap();
+                pump(&mut cx, Duration::from_millis(100));
+                cx.capture_screenshot(window.into())
+                    .unwrap()
+                    .save(out.join("compact-add-provider.png"))
+                    .unwrap();
+                window
+                    .update(&mut cx, |view, window, cx| view.open_acp_form(window, cx))
+                    .unwrap();
+                pump(&mut cx, Duration::from_millis(100));
+                cx.capture_screenshot(window.into())
+                    .unwrap()
+                    .save(out.join("compact-ACP.png"))
+                    .unwrap();
+            }
+        }
+        println!("settings screenshots written to {}", out.display());
+        return;
+    }
     if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("updates") {
         update_settings(&mut cx, &root, &out);
         println!("update screenshots written to {}", out.display());
@@ -1717,8 +1765,8 @@ fn transcript_display_settings(cx: &mut VisualTestAppContext, out: &std::path::P
 fn subagent_settings(cx: &mut VisualTestAppContext, out: &std::path::Path) {
     use crate::settings::{Page, SettingsWindow};
     use zp_core::subagents::{Assignment, Profile, SubagentSettings};
-    let profile = |description: &str, writes: bool| Profile {
-        model: "inherit".into(),
+    let profile = |model: &str, description: &str, writes: bool| Profile {
+        model: model.into(),
         description: description.into(),
         thinking: zp_ai::ThinkingLevel::Low,
         writes,
@@ -1742,12 +1790,13 @@ fn subagent_settings(cx: &mut VisualTestAppContext, out: &std::path::Path) {
                     default_profile: Some("explore".into()),
                     ..SubagentSettings::default()
                 };
+                subagents.profiles.insert(
+                    "explore".into(),
+                    profile("deepseek/deepseek-flash", "Locate code and tests", false),
+                );
                 subagents
                     .profiles
-                    .insert("explore".into(), profile("Locate code and tests", false));
-                subagents
-                    .profiles
-                    .insert("fix".into(), profile("Make focused fixes", true));
+                    .insert("fix".into(), profile("inherit", "Make focused fixes", true));
                 settings.subagents = Some(subagents);
             })
             .unwrap();
@@ -1762,6 +1811,28 @@ fn subagent_settings(cx: &mut VisualTestAppContext, out: &std::path::Path) {
             .unwrap()
             .save(out.join(name))
             .unwrap();
+        if assignment == Assignment::TaskProfiles {
+            let compact = cx
+                .open_offscreen_window(size(px(720.), px(620.)), |window, cx| {
+                    cx.new(|cx| SettingsWindow::new_on(Page::Subagents, window, cx))
+                })
+                .unwrap();
+            pump(cx, Duration::from_millis(100));
+            cx.capture_screenshot(compact.into())
+                .unwrap()
+                .save(out.join("compact-profiles.png"))
+                .unwrap();
+            compact
+                .update(cx, |view, window, cx| {
+                    view.open_profile_editor(Some("explore"), window, cx)
+                })
+                .unwrap();
+            pump(cx, Duration::from_millis(100));
+            cx.capture_screenshot(compact.into())
+                .unwrap()
+                .save(out.join("profile-editor.png"))
+                .unwrap();
+        }
     }
     cx.update(|cx| {
         crate::store::AppSettings::update(cx, |settings| settings.subagents = None).unwrap();
@@ -1813,6 +1884,29 @@ fn settings_pages(cx: &mut VisualTestAppContext, out: &std::path::Path) {
             .unwrap()
             .save(out.join(name))
             .unwrap();
+        if page == Page::Appearance {
+            window
+                .update(cx, |view, _, cx| {
+                    use crate::settings::TranscriptBlock;
+                    use zp_core::settings::BlockDisplay;
+                    view.set_transcript_display(
+                        TranscriptBlock::Commands,
+                        BlockDisplay::WhileRunning,
+                        cx,
+                    );
+                    view.set_transcript_display(
+                        TranscriptBlock::OtherTools,
+                        BlockDisplay::Collapsed,
+                        cx,
+                    );
+                })
+                .unwrap();
+            pump(cx, Duration::from_millis(100));
+            cx.capture_screenshot(window.into())
+                .unwrap()
+                .save(out.join("appearance-alignment.png"))
+                .unwrap();
+        }
         if page == Page::Providers {
             let shot = |cx: &mut VisualTestAppContext, name: &str| {
                 pump(cx, Duration::from_millis(150));

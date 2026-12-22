@@ -21,6 +21,139 @@ fn saved(data: &tempfile::TempDir) -> Settings {
     Settings::load(&zp_core::paths::settings_file(data.path())).unwrap()
 }
 
+fn click_settings(
+    window: WindowHandle<SettingsWindow>,
+    selector: &'static str,
+    cx: &mut TestAppContext,
+) {
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let bounds = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} should be visible"));
+    visual.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn appearance_segments_keep_the_same_geometry_across_selections(cx: &mut TestAppContext) {
+    let _data = setup_models(cx, &[&FauxProvider::default()], false);
+    let window = settings_window(Page::Appearance, cx);
+    let geometry = |ids: &[&'static str], cx: &mut TestAppContext| {
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        ids.iter()
+            .map(|id| {
+                let bounds = visual.debug_bounds(id).unwrap();
+                (bounds.origin.x, bounds.size.width)
+            })
+            .collect::<Vec<_>>()
+    };
+    let panels = ["panel-sessions-0", "panel-sessions-1"];
+    let sides = geometry(&panels, cx);
+    assert_eq!(sides, geometry(&["panel-changes-0", "panel-changes-1"], cx));
+    click_settings(window, "panel-sessions-1", cx);
+    assert_eq!(sides, geometry(&panels, cx));
+    let details = geometry(
+        &[
+            "transcript-thinking-0",
+            "transcript-thinking-1",
+            "transcript-thinking-2",
+        ],
+        cx,
+    );
+    for (ids, index) in [
+        (
+            [
+                "transcript-other-tools-0",
+                "transcript-other-tools-1",
+                "transcript-other-tools-2",
+            ],
+            0,
+        ),
+        (
+            [
+                "transcript-commands-0",
+                "transcript-commands-1",
+                "transcript-commands-2",
+            ],
+            1,
+        ),
+        (
+            [
+                "transcript-file-edits-0",
+                "transcript-file-edits-1",
+                "transcript-file-edits-2",
+            ],
+            2,
+        ),
+    ] {
+        click_settings(window, ids[index], cx);
+        assert_eq!(details, geometry(&ids, cx));
+    }
+}
+
+#[gpui::test]
+fn profile_editor_prevents_duplicates_and_keeps_drafts_private(cx: &mut TestAppContext) {
+    use zp_core::subagents::Assignment;
+    let data = setup_models(cx, &[&FauxProvider::default()], false);
+    cx.update(|cx| {
+        AppSettings::update(cx, |s| {
+            let settings = s.subagents.get_or_insert_default();
+            settings.enabled = Some(true);
+            settings.assignment = Some(Assignment::TaskProfiles);
+        })
+        .unwrap()
+    });
+    let window = settings_window(Page::Subagents, cx);
+    let click =
+        |selector: &'static str, cx: &mut TestAppContext| click_settings(window, selector, cx);
+    for name in ["explore", "fix"] {
+        click("add-profile", cx);
+        cx.simulate_input(window.into(), name);
+        click("save-subagent-profile", cx);
+    }
+    let settings = saved(&data).subagents.unwrap();
+    assert_eq!(settings.default_profile.as_deref(), Some("explore"));
+    assert!(!settings.profiles["fix"].writes);
+    click("default-profile-fix", cx);
+    assert_eq!(
+        saved(&data).subagents.unwrap().default_profile.as_deref(),
+        Some("fix")
+    );
+    click("edit-profile-fix", cx);
+    click("draft-writes", cx);
+    let [id, _] = window
+        .update(cx, |view, _, _| view.profile_fields())
+        .unwrap();
+    id.update(cx, |field, cx| field.emplace("explore", cx));
+    click("save-subagent-profile", cx);
+    assert!(
+        VisualTestContext::from_window(window.into(), cx)
+            .debug_bounds("profile-error")
+            .is_some()
+    );
+    cx.simulate_keystrokes(window.into(), "escape");
+    cx.run_until_parked();
+    assert!(
+        VisualTestContext::from_window(window.into(), cx)
+            .debug_bounds("profile-error")
+            .is_none()
+    );
+    assert!(!saved(&data).subagents.unwrap().profiles["fix"].writes);
+    click("edit-profile-fix", cx);
+    let [id, _] = window
+        .update(cx, |view, _, _| view.profile_fields())
+        .unwrap();
+    id.update(cx, |field, cx| field.emplace("repair", cx));
+    click("draft-writes", cx);
+    click("save-subagent-profile", cx);
+    let settings = saved(&data).subagents.unwrap();
+    assert_eq!(settings.default_profile.as_deref(), Some("repair"));
+    assert_eq!(settings.profiles.len(), 2);
+    assert!(settings.profiles["repair"].writes);
+    assert!(!settings.profiles["explore"].writes);
+}
+
 #[gpui::test]
 fn transcript_display_settings_are_saved_and_applied(cx: &mut TestAppContext) {
     let faux = FauxProvider::default();
@@ -85,7 +218,7 @@ fn subagent_assignment_modes_can_be_switched_in_settings(cx: &mut TestAppContext
         })
         .unwrap()
     });
-    click("task-profiles", cx);
+    click("assignment-1", cx);
     assert_eq!(
         saved(&data).subagents.unwrap().assignment(),
         Assignment::TaskProfiles
@@ -128,7 +261,7 @@ fn subagent_assignment_modes_can_be_switched_in_settings(cx: &mut TestAppContext
         30
     );
 
-    click("follow-main-model", cx);
+    click("assignment-0", cx);
     assert_eq!(
         saved(&data).subagents.unwrap().assignment(),
         Assignment::FollowMainModel
@@ -1243,12 +1376,11 @@ fn subagent_limits_apply_as_typed_and_profiles_keep_their_model_when_edited(
         .unwrap()
     });
     let window = settings_window(Page::Subagents, cx);
-    let fields = window
-        .update(cx, |view, _, _| view.subagent_fields())
+    let [concurrency, _, requests, timeout, output_tokens] = window
+        .update(cx, |view, _, _| view.subagent_limits())
         .unwrap();
-    let (id, purpose, concurrency, requests, timeout, output_tokens) = (
-        &fields[0], &fields[1], &fields[2], &fields[4], &fields[5], &fields[6],
-    );
+    let (concurrency, requests, timeout, output_tokens) =
+        (&concurrency, &requests, &timeout, &output_tokens);
     let set = |field: &gpui::Entity<gpui_elements::editable_text::EditableTextState>,
                text: &str,
                cx: &mut TestAppContext| {
@@ -1298,22 +1430,21 @@ fn subagent_limits_apply_as_typed_and_profiles_keep_their_model_when_edited(
     assert_eq!(saved(&data).subagents.unwrap().max_concurrent, Some(3));
 
     // Editing an existing profile saves its purpose and keeps its (now unavailable) model.
-    set(id, "explore", cx);
-    set(purpose, "Find code and tests", cx);
-    let mut visual = VisualTestContext::from_window(window.into(), cx);
-    // Tall enough to show the form without scrolling.
-    visual.simulate_resize(gpui::size(gpui::px(980.), gpui::px(1400.)));
-    let save = visual.debug_bounds("save-subagent-profile").unwrap();
-    visual.simulate_click(save.center(), Modifiers::none());
-    cx.run_until_parked();
+    click_settings(window, "edit-profile-explore", cx);
+    let [_, purpose] = window
+        .update(cx, |view, _, _| view.profile_fields())
+        .unwrap();
+    set(&purpose, "Find code and tests", cx);
+    click_settings(window, "save-subagent-profile", cx);
     let profile = saved(&data).subagents.unwrap().profiles["explore"].clone();
     assert_eq!(
         (profile.model.as_str(), profile.description.as_str()),
         ("gone/model", "Find code and tests")
     );
     assert!(
-        id.read_with(cx, |id, _| id.as_str().is_empty()),
-        "the form is cleared"
+        VisualTestContext::from_window(window.into(), cx)
+            .debug_bounds("save-subagent-profile")
+            .is_none()
     );
 }
 
@@ -1589,6 +1720,13 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","models":{"availableMode
         .expect("ACP in Add Provider");
     visual.simulate_click(bounds.center(), Modifiers::none());
     cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let copy = visual.debug_bounds("copy-acp-login").unwrap();
+    visual.simulate_click(copy.center(), Modifiers::none());
+    assert_eq!(
+        visual.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap()),
+        "agy acp --login"
+    );
     window
         .update(cx, |view, _, cx| {
             view.provider_form()
@@ -1666,12 +1804,13 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","models":{"availableMode
             );
             view.close_dialog(cx);
             view.set_page(Page::Subagents, cx);
-            let fields = view.subagent_fields();
+            view.open_profile_editor(None, window, cx);
+            let fields = view.profile_fields();
             fields[0].update(cx, |field, cx| field.emplace("gem", cx));
             fields[1].update(cx, |field, cx| field.emplace("Second opinion", cx));
-            view.submit_subagent_profile(None, window, cx);
         })
         .unwrap();
+    click_settings(window, "profile-model", cx);
     let picker = window
         .update(cx, |view, _, _| view.review_model_picker())
         .unwrap()
@@ -1683,6 +1822,8 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","models":{"availableMode
     );
     picker.update(cx, |picker, cx| picker.choose("agy/gemini-neon", cx));
     cx.run_until_parked();
+    assert!(!saved(&data).subagents.unwrap().profiles.contains_key("gem"));
+    click_settings(window, "save-subagent-profile", cx);
     assert_eq!(
         saved(&data).subagents.unwrap().profiles["gem"].model,
         "agy/gemini-neon"
@@ -1692,4 +1833,57 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","models":{"availableMode
         .unwrap();
     assert!(saved(&data).providers.is_empty());
     assert!(cx.update(|cx| AppModels::default_model(cx)).is_none());
+}
+
+#[gpui::test]
+fn settings_search_navigates_by_keyword_and_clears_on_escape(cx: &mut TestAppContext) {
+    let _data = setup_models(cx, &[&FauxProvider::default()], false);
+    let window = settings_window(Page::General, cx);
+    for (query, key, expected) in [
+        ("agy", "enter", Page::Providers),
+        ("no-such-page", "escape", Page::Providers),
+        ("dark theme", "enter", Page::Appearance),
+    ] {
+        cx.simulate_keystrokes(window.into(), "secondary-f");
+        cx.simulate_input(window.into(), query);
+        cx.run_until_parked();
+        assert!(
+            VisualTestContext::from_window(window.into(), cx)
+                .debug_bounds("settings-General")
+                .is_none()
+        );
+        cx.simulate_keystrokes(window.into(), key);
+        cx.run_until_parked();
+        assert_eq!(
+            window.update(cx, |view, _, _| view.page()).unwrap(),
+            expected
+        );
+        assert!(
+            VisualTestContext::from_window(window.into(), cx)
+                .debug_bounds("settings-General")
+                .is_some()
+        );
+    }
+}
+
+#[gpui::test]
+fn settings_catalog_toggles_the_default_and_theme_previews_apply(cx: &mut TestAppContext) {
+    let data = setup_models(cx, &[&FauxProvider::default()], false);
+    let window = settings_window(Page::Models, cx);
+    let click = |selector, cx: &mut TestAppContext| {
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let bounds = visual.debug_bounds(selector).unwrap();
+        visual.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    };
+    click("set-default-0", cx);
+    assert_eq!(saved(&data).default_model.as_deref(), Some("faux/faux-1"));
+    click("set-default-0", cx);
+    assert!(saved(&data).default_model.is_none());
+    click("settings-Appearance", cx);
+    click("theme-Light", cx);
+    assert_eq!(saved(&data).theme, Some(ThemeChoice::Light));
+    click("settings-General", cx);
+    click("notifications", cx);
+    assert_eq!(saved(&data).notifications, Some(false));
 }
