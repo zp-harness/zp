@@ -2666,10 +2666,8 @@ impl ConversationView {
                         "Describe what to plan…"
                     } else if self.running {
                         "Queue a message… (sent after the current step)"
-                    } else if start {
-                        "Describe a task or ask a question…"
                     } else {
-                        "Message ZP…"
+                        "Message ZP… (/ commands, $ skills, @ files, ! shell)"
                     })
                     .placeholder_color(gpui::Hsla::from(colors.text_muted))
                     .caret_color(gpui::Hsla::from(colors.text))
@@ -2759,7 +2757,7 @@ impl ConversationView {
             return self.floating_composer(composer, cx);
         }
         const START_WIDTH: f32 = 730.;
-        // Equal flexible regions keep the input still when hints disappear or a menu opens.
+        // Equal flexible regions keep the input still as the completion menu opens.
         let space = || {
             div()
                 .flex_1()
@@ -2797,66 +2795,8 @@ impl ConversationView {
                     .flex_shrink_0()
                     .child(composer),
             )
-            .child(space().w_full().when(
-                self.composer.read(cx).as_str().is_empty() && !self.plan.is_enabled(),
-                |s| s.child(self.render_starters(cx)),
-            ))
+            .child(space())
             .into_any_element()
-    }
-
-    fn render_starters(&self, cx: &mut Context<Self>) -> Div {
-        let colors = cx.theme().colors.clone();
-        let shortcuts = [
-            ("@", "Files"),
-            ("/", "Commands"),
-            ("$", "Skills"),
-            ("!", "Shell"),
-        ];
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .px_2()
-            .pt_1()
-            .text_size(px(12.))
-            .text_color(colors.text_muted)
-            .children(shortcuts.into_iter().map(|(key, label)| {
-                div()
-                    .id(label)
-                    .role(gpui::accesskit::Role::Button)
-                    .aria_label(label)
-                    .debug_selector(move || format!("starter-{label}"))
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .px_1p5()
-                    .py_1()
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(colors.surface_hover).text_color(colors.text))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(21.))
-                            .bg(colors.surface)
-                            .border_1()
-                            .border_color(colors.border)
-                            .rounded(px(5.))
-                            .text_color(colors.text)
-                            .child(key),
-                    )
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.composer.read(cx).as_str().is_empty() {
-                            this.set_draft(key, cx);
-                        }
-                        this.focus_composer(window, cx);
-                    }))
-            }))
     }
 
     fn render_provider_setup(&self, cx: &mut Context<Self>) -> AnyElement {

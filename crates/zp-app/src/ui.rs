@@ -12,6 +12,8 @@ use crate::theme::ActiveTheme;
 /// Whether windows draw their own title bar. On macOS the system titlebar is transparent
 /// and the traffic lights sit on our title row; elsewhere the native titlebar is kept.
 pub const CUSTOM_TITLE_BAR: bool = cfg!(target_os = "macos");
+/// Height of the combined tab and title row in project windows.
+pub const WORKSPACE_BAR_HEIGHT: f32 = 48.0;
 /// Height of the custom title row.
 pub const TITLE_BAR_HEIGHT: f32 = 36.0;
 /// Where the macOS traffic lights are drawn (vertically centered in the title row).
@@ -68,26 +70,30 @@ pub fn app_logo(cx: &App) -> Option<std::sync::Arc<gpui::RenderImage>> {
 
 /// The Update button and the settings gear, at the end of a custom title row (macOS).
 pub fn title_bar_controls(cx: &App) -> Div {
-    window_controls(false, cx)
+    window_controls(cx)
 }
 
-/// The same controls, compact, where the system draws the title bar (the status bar).
-pub fn status_bar_controls(cx: &App) -> Div {
-    window_controls(true, cx)
+/// A compact Settings shortcut in the workspace footer.
+pub fn settings_button(cx: &App) -> Stateful<Div> {
+    let colors=cx.theme().colors.clone();
+    div().id("open-settings").flex().items_center().gap_1p5().px_2().py_1()
+        .rounded(px(6.)).cursor_pointer().hover(|s|s.bg(colors.surface_hover).text_color(colors.text))
+        .child(svg().data(include_bytes!("../../../assets/icons/settings.svg")).text_color(colors.text_muted).size(px(14.)))
+        .child("Settings").on_click(|_,_,cx|crate::settings::SettingsWindow::open(cx))
 }
 
-fn window_controls(compact: bool, cx: &App) -> Div {
+fn window_controls(cx: &App) -> Div {
     let colors = cx.theme().colors.clone();
     div()
         .flex()
         .items_center()
-        .gap(px(if compact { 4. } else { 8. }))
+        .gap(px(8.))
         .flex_shrink_0()
-        .children(crate::updates::title_bar_button(compact, cx))
+        .children(crate::updates::title_bar_button(false, cx))
         .child(
             div()
                 .id("open-settings")
-                .size(px(if compact { 20. } else { 28. }))
+                .size(px(28.))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -104,7 +110,7 @@ fn window_controls(compact: bool, cx: &App) -> Div {
                     svg()
                         .data(include_bytes!("../../../assets/icons/settings.svg"))
                         .text_color(colors.text_muted)
-                        .size(px(if compact { 13. } else { 16. })),
+                        .size(px(16.)),
                 ),
         )
 }

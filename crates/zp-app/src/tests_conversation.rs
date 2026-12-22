@@ -531,7 +531,7 @@ fn closing_a_running_tab_asks_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn new_chat_shortcuts_edit_a_draft_then_dock_after_sending(cx: &mut TestAppContext) {
+fn new_chat_completions_keep_the_input_centered_until_sending(cx: &mut TestAppContext) {
     let faux = FauxProvider::default();
     faux.push(FauxResponse::text("Done"));
     let _data = setup_models(cx, &[&faux], false);
@@ -544,19 +544,11 @@ fn new_chat_shortcuts_edit_a_draft_then_dock_after_sending(cx: &mut TestAppConte
     let start = bounds("composer-card", cx).unwrap();
     assert!(bounds("new-chat-heading", cx).is_some());
     assert!(bounds("status-context", cx).is_none());
-    for (label, key) in [
-        ("starter-Commands", "/"),
-        ("starter-Skills", "$"),
-        ("starter-Files", "@"),
-        ("starter-Shell", "!"),
-    ] {
-        let button = bounds(label, cx).unwrap();
-        VisualTestContext::from_window(window.into(), cx)
-            .simulate_click(button.center(), Modifiers::none());
+    for key in ["/", "$", "@", "!"] {
+        cx.simulate_input(window.into(),key);
         cx.run_until_parked();
         assert_eq!(conversation.read_with(cx, |view, cx| view.draft(cx)), key);
         assert!(conversation.read_with(cx, |view, _| view.is_empty() && !view.is_running()));
-        assert!(bounds(label, cx).is_none());
         if key == "/" {
             let menu = bounds("completion-menu", cx).unwrap();
             assert!(

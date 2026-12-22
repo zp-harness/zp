@@ -225,13 +225,17 @@ pub fn open_project(
     }
 
     let geometry = AppStore::state(cx).project(&root).window;
-    let options = window_options(
+    let mut options = window_options(
         ProjectWindow::title_for(&root),
         geometry.as_ref(),
         PROJECT_SIZE,
         PROJECT_MIN_SIZE,
         cx,
     );
+    if let Some(titlebar) = &mut options.titlebar
+        && let Some(position) = &mut titlebar.traffic_light_position {
+        position.y += px((ui::WORKSPACE_BAR_HEIGHT-ui::TITLE_BAR_HEIGHT)/2.);
+    }
     let window_root = root.clone();
     let open = cx.open_window(options, move |window, cx| {
         cx.new(|cx| ProjectWindow::new(window_root, window, cx))
