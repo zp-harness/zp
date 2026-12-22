@@ -4,7 +4,7 @@ use gpui::{
     Action, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
     Focusable, IntoElement, Render, Window, div, prelude::*, px,
 };
-use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
+use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged};
 
 use crate::actions::{self, AcceptCompletion, CloseCompletion, CompletionNext, CompletionPrevious};
 use crate::theme::ActiveTheme;
@@ -57,6 +57,7 @@ pub enum PaletteEvent {
 pub struct CommandPalette {
     filter: Entity<EditableTextState>,
     selected: usize,
+    scroll: gpui::ScrollHandle,
     _subscription: gpui::Subscription,
 }
 
@@ -69,11 +70,13 @@ impl CommandPalette {
         filter.read(cx).focus_handle(cx).focus(window, cx);
         let subscription = cx.subscribe(&filter, |this, _, _: &TextChanged, cx| {
             this.selected = 0;
+            this.scroll.scroll_to_item(0);
             cx.notify();
         });
         Self {
             filter,
             selected: 0,
+            scroll: gpui::ScrollHandle::new(),
             _subscription: subscription,
         }
     }
@@ -123,6 +126,7 @@ impl CommandPalette {
         let count = self.matches(cx).len() as isize;
         if count > 0 {
             self.selected = (self.selected as isize + delta).rem_euclid(count) as usize;
+            self.scroll.scroll_to_item(self.selected);
             cx.notify();
         }
     }
@@ -135,45 +139,33 @@ impl Focusable for CommandPalette {
 }
 
 impl Render for CommandPalette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let matches = self.matches(cx);
         let actions = commands();
-        div()
+        crate::ui::menu(cx)
             .key_context("CommandPalette")
             .on_action(cx.listener(|this, _: &CompletionNext, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &CompletionPrevious, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &AcceptCompletion, _, cx| this.confirm(cx)))
             .on_action(cx.listener(|_, _: &CloseCompletion, _, cx| cx.emit(DismissEvent)))
-            .occlude()
             .w(px(520.))
-            .flex()
-            .flex_col()
-            .p_1()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.surface)
-            .shadow_lg()
+            .max_w((window.viewport_size().width - px(24.)).max(px(0.)))
+            .max_h((window.viewport_size().height - px(72.)).max(px(80.)))
+            .gap_1p5()
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .child(
-                text_input("palette-filter")
+                crate::ui::menu_input("palette-filter", cx)
                     .state(self.filter.downgrade())
-                    .placeholder("Type a command…")
-                    .placeholder_color(gpui::Hsla::from(colors.text_muted))
-                    .caret_color(gpui::Hsla::from(colors.text))
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .whitespace_nowrap(),
+                    .placeholder("Type a command…"),
             )
-            .child(div().h(px(1.)).bg(colors.border))
             .child(
                 div()
                     .id("palette-items")
+                    .min_h_0()
                     .max_h(px(360.))
                     .overflow_y_scroll()
-                    .py_1()
+                    .track_scroll(&self.scroll)
                     .when(matches.is_empty(), |this| {
                         this.child(
                             div()
@@ -192,22 +184,19 @@ impl Render for CommandPalette {
                                     .get(index)
                                     .and_then(|c| actions::shortcut_keys(c.action.name(), cx))
                                     .map(|keys| crate::ui::shortcut_label(&keys));
-                                div()
-                                    .id(("palette-item", row))
+                                crate::ui::menu_item(("palette-item", row), cx)
                                     .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .line_height(px(20.))
                                     .justify_between()
-                                    .px_3()
-                                    .py_1()
-                                    .mx_1()
-                                    .rounded(px(5.))
-                                    .cursor_pointer()
                                     .when(row == self.selected, |this| {
                                         this.bg(colors.surface_hover)
                                     })
-                                    .hover(|s| s.bg(colors.surface_hover))
-                                    .child(label)
+                                    .child(div().min_w_0().truncate().child(label))
                                     .children(keys.map(|keys| {
                                         div()
+                                            .flex_shrink_0()
                                             .text_size(px(12.))
                                             .text_color(colors.text_muted)
                                             .child(keys)

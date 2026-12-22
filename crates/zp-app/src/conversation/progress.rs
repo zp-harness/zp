@@ -120,19 +120,15 @@ impl Render for RunProgress {
                     .items_center()
                     .gap(px(3.))
                     .children((0..3usize).map(|index| {
-                        div()
-                            .size(px(4.))
-                            .rounded_full()
-                            .bg(cx.theme().colors.accent)
-                            .with_animation(
-                                ("loading-dot", index),
-                                Animation::new(Duration::from_millis(1200)).repeat_synced(),
-                                move |dot, t| {
-                                    let phase = (t - index as f32 / 3.0).rem_euclid(1.0);
-                                    let wave = (phase * std::f32::consts::TAU).cos() * 0.5 + 0.5;
-                                    dot.opacity(0.25 + 0.75 * wave)
-                                },
-                            )
+                        div().size(px(4.)).rounded_full().bg(color).with_animation(
+                            ("loading-dot", index),
+                            Animation::new(Duration::from_millis(1200)).repeat_synced(),
+                            move |dot, t| {
+                                let phase = (t - index as f32 / 3.0).rem_euclid(1.0);
+                                let wave = (phase * std::f32::consts::TAU).cos() * 0.5 + 0.5;
+                                dot.opacity(0.25 + 0.75 * wave)
+                            },
+                        )
                     })),
             )
             .child(

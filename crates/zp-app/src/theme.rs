@@ -13,6 +13,8 @@ pub struct ThemeColors {
     pub background: Rgba,
     /// Raised surfaces such as panels, cards and the tab bar.
     pub surface: Rgba,
+    /// Menus can overlap a raised panel or the composer.
+    pub popup: Rgba,
     /// Shared surface behind the project toolbar, panels and footer.
     pub workspace: Rgba,
     /// Icon color for open panels in the project status bar.
@@ -130,6 +132,7 @@ impl Theme {
             colors: ThemeColors {
                 background: rgb(0x16171b),
                 surface: rgb(0x1e2026),
+                popup: rgb(0x22242b),
                 workspace: rgb(0x1c1d22),
                 status_bar_active_icon: rgb(0x59c1fe),
                 surface_hover: rgb(0x2a2d35),
@@ -154,6 +157,7 @@ impl Theme {
             colors: ThemeColors {
                 background: rgb(0xffffff),
                 surface: rgb(0xf5f6f8),
+                popup: rgb(0xf5f6f8),
                 workspace: rgb(0xf3f4f7),
                 status_bar_active_icon: rgb(0x006da8),
                 surface_hover: rgb(0xeaecf0),

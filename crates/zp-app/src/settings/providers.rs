@@ -1166,7 +1166,7 @@ impl SettingsWindow {
                     cx.listener(|this, _, _, cx| this.close_dialog(cx)),
                 )
                 .child(
-                    div()
+                    crate::ui::popup(cx)
                         .id("provider-dialog")
                         .key_context("ProviderDialog")
                         .occlude()
@@ -1177,11 +1177,7 @@ impl SettingsWindow {
                         .flex_col()
                         .gap_3()
                         .p_5()
-                        .rounded(px(13.))
-                        .border_1()
-                        .border_color(colors.border)
                         .bg(colors.background)
-                        .shadow_lg()
                         .text_size(font_size)
                         // Fields scroll; a form's buttons stay in view.
                         .child(body)

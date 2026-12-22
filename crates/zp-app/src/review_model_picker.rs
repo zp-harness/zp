@@ -4,7 +4,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, IntoElement, MouseButton,
     Render, ScrollHandle, Subscription, Window, div, prelude::*, px,
 };
-use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
+use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged};
 use zp_ai::Model;
 
 use crate::actions::{AcceptCompletion, CloseCompletion, CompletionNext, CompletionPrevious};
@@ -174,7 +174,7 @@ impl Render for ReviewModelPicker {
                 cx.listener(|_, _, _, cx| cx.emit(ReviewModelEvent::Cancelled)),
             )
             .child(
-                div()
+                crate::ui::popup(cx)
                     .id("review-model-dialog")
                     .key_context("ReviewModelPicker")
                     .on_action(
@@ -200,11 +200,6 @@ impl Render for ReviewModelPicker {
                     .flex_col()
                     .gap_2()
                     .p_3()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.surface)
-                    .shadow_lg()
                     .text_size(font_size)
                     .child(div().flex_shrink_0().child(match self.purpose {
                         Purpose::Review => "Review model",
@@ -212,19 +207,9 @@ impl Render for ReviewModelPicker {
                         Purpose::Subagent => "Subagent model",
                     }))
                     .child(
-                        text_input("review-model-filter")
+                        crate::ui::menu_input("review-model-filter", cx)
                             .state(self.filter.downgrade())
-                            .placeholder("Filter models...")
-                            .placeholder_color(gpui::Hsla::from(colors.text_muted))
-                            .caret_color(gpui::Hsla::from(colors.text))
-                            .px_2()
-                            .py_1()
-                            .w_full()
-                            .flex_shrink_0()
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(colors.border)
-                            .whitespace_nowrap(),
+                            .placeholder("Filter models…"),
                     )
                     .child(
                         div()
@@ -242,20 +227,15 @@ impl Render for ReviewModelPicker {
                                     choice.provider,
                                     choice.model.context_window / 1000
                                 );
-                                div()
-                                    .id(("review-model", index))
+                                crate::ui::menu_item(("review-model", index), cx)
                                     .debug_selector(move || format!("review-model-{index}"))
                                     .h(px(30.))
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .px_2()
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
                                     .when(index == self.selected, |this| {
                                         this.bg(colors.surface_hover)
                                     })
-                                    .hover(|s| s.bg(colors.surface_hover))
                                     .child(div().w(px(12.)).flex_shrink_0().child(if current {
                                         "\u{2713}"
                                     } else {
@@ -296,13 +276,7 @@ impl Render for ReviewModelPicker {
                     )
                     .child(
                         div().flex().justify_end().flex_shrink_0().child(
-                            div()
-                                .id("cancel-review-model")
-                                .px_3()
-                                .py_1()
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(colors.surface_hover))
+                            crate::ui::menu_item("cancel-review-model", cx)
                                 .child("Cancel")
                                 .on_click(
                                     cx.listener(|_, _, _, cx| cx.emit(ReviewModelEvent::Cancelled)),

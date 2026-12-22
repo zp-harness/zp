@@ -317,7 +317,11 @@ impl ProjectWindow {
     }
 
     /// The status bar's terminal button.
-    pub(super) fn render_terminal_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_terminal_button(
+        &self,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let open = self.layout.terminal_visible;
         div()
@@ -337,7 +341,8 @@ impl ProjectWindow {
             } else {
                 colors.text_muted
             }))
-            .child("Terminal")
+            .aria_label("Terminal")
+            .when(!compact, |s| s.child("Terminal"))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))
     }
 

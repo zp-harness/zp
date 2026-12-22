@@ -7,13 +7,20 @@ use gpui::{
     radians, svg,
 };
 
+use gpui_elements::editable_text::{EditableTextElement, text_input};
+
 use crate::theme::ActiveTheme;
 
 /// Whether windows draw their own title bar. On macOS the system titlebar is transparent
 /// and the traffic lights sit on our title row; elsewhere the native titlebar is kept.
 pub const CUSTOM_TITLE_BAR: bool = cfg!(target_os = "macos");
-/// Shared by the chat composer, its task card and the Git commit editor.
-pub const COMPOSER_CARD_RADIUS: f32 = 13.;
+/// A menu's inner corners follow the outer curve across the 6 px inset.
+pub const PANEL_RADIUS: f32 = 13.;
+const MENU_INSET: f32 = 6.;
+const MENU_ITEM_RADIUS: f32 = PANEL_RADIUS - MENU_INSET;
+/// Text in both the chat and commit editors lines up with their action rows.
+pub const EDITOR_PADDING_X: f32 = 16.;
+pub const EDITOR_PADDING_TOP: f32 = 12.;
 /// Minimum text area height for conversation and commit editors.
 pub const COMPOSER_MIN_HEIGHT: f32 = 44.;
 /// Space between the floating composer and the workspace bottom.
@@ -28,6 +35,45 @@ pub const TITLE_BAR_HEIGHT: f32 = 36.0;
 pub const TRAFFIC_LIGHTS: (f32, f32) = (12.0, 11.0);
 /// Space left of the title for the traffic lights.
 const TRAFFIC_LIGHTS_WIDTH: f32 = 78.0;
+
+/// Floating surfaces use a shadow to separate them from the content underneath.
+pub fn popup(cx: &App) -> Div {
+    div()
+        .bg(cx.theme().colors.popup)
+        .rounded(px(PANEL_RADIUS))
+        .shadow_lg()
+}
+
+/// Put scrolling lists inside this frame to preserve the inset at both ends.
+pub fn menu(cx: &App) -> Div {
+    popup(cx).occlude().flex().flex_col().p(px(MENU_INSET))
+}
+
+pub fn menu_item(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let hover = cx.theme().colors.surface_hover;
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .px_2p5()
+        .py(px(5.))
+        .rounded(px(MENU_ITEM_RADIUS))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+}
+
+pub fn menu_input(id: &'static str, cx: &App) -> EditableTextElement {
+    let colors = &cx.theme().colors;
+    text_input(id)
+        .w_full()
+        .flex_shrink_0()
+        .px_2p5()
+        .py_1p5()
+        .rounded(px(MENU_ITEM_RADIUS))
+        .bg(colors.background)
+        .placeholder_color(gpui::Hsla::from(colors.text_muted))
+        .caret_color(gpui::Hsla::from(colors.text))
+        .whitespace_nowrap()
+}
 
 /// Hides the provider prefix when the model name already has a namespace.
 pub fn model_display_name(qualified_id: &str) -> &str {
@@ -111,7 +157,7 @@ pub fn icon_button(
 }
 
 /// A compact Settings shortcut in the workspace footer.
-pub fn settings_button(cx: &App) -> Stateful<Div> {
+pub fn settings_button(compact: bool, cx: &App) -> Stateful<Div> {
     let colors = cx.theme().colors.clone();
     div()
         .id("open-settings")
@@ -129,7 +175,9 @@ pub fn settings_button(cx: &App) -> Stateful<Div> {
                 .text_color(colors.text_muted)
                 .size(px(14.)),
         )
-        .child("Settings")
+        .aria_label("Settings")
+        .when(compact, |s| s.tooltip(tooltip("Settings")))
+        .when(!compact, |s| s.child("Settings"))
         .on_click(|_, _, cx| crate::settings::SettingsWindow::open(cx))
 }
 

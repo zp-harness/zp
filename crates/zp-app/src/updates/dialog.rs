@@ -133,7 +133,7 @@ impl Render for UpdateDialog {
             .justify_center()
             .bg(rgba(0x0000_0073))
             .child(
-                div()
+                crate::ui::popup(cx)
                     .w(px(460.))
                     .max_w_full()
                     .mx_4()
@@ -141,11 +141,6 @@ impl Render for UpdateDialog {
                     .flex()
                     .flex_col()
                     .gap_5()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.surface)
-                    .shadow_lg()
                     .text_color(colors.text)
                     .text_size(font_size)
                     .child(

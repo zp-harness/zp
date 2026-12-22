@@ -18,7 +18,7 @@ use gpui::{
     FontWeight, IntoElement, Pixels, Point, Render, Rgba, SharedString, Subscription, Window,
     anchored, canvas, deferred, div, prelude::*, px, svg,
 };
-use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
+use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged};
 use zp_core::app_state::PanelLayout;
 use zp_core::panes::{PaneId, PaneNode, SplitDirection};
 use zp_core::settings::{PanelSettings, PanelSide};
@@ -1063,6 +1063,8 @@ impl ProjectWindow {
             .filter(|tab| tab.conversation.read(cx).needs_attention())
             .count();
         let restricted = self.is_restricted(cx);
+        // Keep room for live metrics and the context trigger at the minimum window width.
+        let compact = window.viewport_size().width < px(920.);
         let mut right: Vec<AnyElement> = Vec::new();
         let item = |icon: &'static [u8], label: String, color: Rgba| -> AnyElement {
             status_bar_item(icon, label, color).into_any_element()
@@ -1105,16 +1107,15 @@ impl ProjectWindow {
             let estimate = if status.output_estimated { "~" } else { "" };
             let input = usage.input + usage.cache_read + usage.cache_write;
             if input + usage.output > 0 {
+                let tokens = format!("{estimate}{}", format_tokens(input + usage.output));
+                let unit = if compact { "" } else { " tokens" };
                 right.push(item(
                     ICON_STATUS_TOKENS,
-                    format!("{estimate}{} tokens", format_tokens(input + usage.output)),
+                    format!("{tokens}{unit}"),
                     colors.text_muted,
                 ));
             }
-            // Keep live performance details accessible for models without a context meter.
-            if model.context_window == 0 {
-                right.extend(response_metrics(status, colors.text_muted));
-            }
+            right.extend(response_metrics(status, colors.text_muted));
             if usage.cost > 0. {
                 right.push(item(
                     ICON_STATUS_COST,
@@ -1126,6 +1127,17 @@ impl ProjectWindow {
                 let context_tokens = |tokens| match tokens {
                     1_000..1_000_000 => format!("{:.0}k", tokens as f64 / 1_000.0),
                     _ => format_tokens(tokens),
+                };
+                let percent =
+                    usage.last_context_tokens as f64 * 100.0 / model.context_window as f64;
+                let context_label = if compact {
+                    format!("{percent:.1}%")
+                } else {
+                    format!(
+                        "{}/{} ({percent:.1}%)",
+                        context_tokens(usage.last_context_tokens),
+                        context_tokens(model.context_window)
+                    )
                 };
                 let (openness, moving) = self.context_popover.progress(cx);
                 let visible = openness > 0.0 || moving;
@@ -1170,21 +1182,11 @@ impl ProjectWindow {
                                 .size_full(),
                             ),
                         )
-                        .child(status_bar_item(
-                            ICON_STATUS_CONTEXT,
-                            format!(
-                                "{}/{} ({:.1}%)",
-                                context_tokens(usage.last_context_tokens),
-                                context_tokens(model.context_window),
-                                usage.last_context_tokens as f64 * 100.0
-                                    / model.context_window as f64
-                            ),
-                            color,
-                        ))
+                        .child(status_bar_item(ICON_STATUS_CONTEXT, context_label, color))
                         .when_some(details, |this, details| {
                             this.child(div().absolute().top_0().right_0().child(
                                 self.render_context_popover(
-                                    &details, status, openness, closing, window, cx,
+                                    &details, openness, closing, window, cx,
                                 ),
                             ))
                         })
@@ -1204,8 +1206,8 @@ impl ProjectWindow {
             .text_color(colors.text_muted)
             .child(
                 div().flex().flex_shrink_0().items_center().gap_1()
-                    .child(crate::ui::settings_button(cx))
-                    .child(self.render_terminal_button(cx))
+                    .child(crate::ui::settings_button(compact, cx))
+                    .child(self.render_terminal_button(compact, cx))
                     .children(crate::updates::title_bar_button(true, cx))
                     .when(restricted, |this| {
                         this.child(
@@ -1226,19 +1228,14 @@ impl ProjectWindow {
             )
             .child(
                 div()
+                    .id("status-metrics")
                     .min_w_0()
+                    .overflow_x_scroll()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .children(right),
-                    )
+                    .when(compact, |s| s.gap_2())
+                    .children(right),
             )
     }
 
@@ -1264,18 +1261,13 @@ impl ProjectWindow {
                         .position(rename.position)
                         .snap_to_window_with_margin(px(8.))
                         .child(
-                            div()
+                            crate::ui::popup(cx)
                                 .occlude()
                                 .w(px(300.))
                                 .p_2()
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .bg(colors.surface)
-                                .border_1()
-                                .border_color(colors.border)
-                                .rounded(px(6.))
-                                .shadow_lg()
                                 .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                                     this.cancel_rename(&CancelRename, window, cx)
                                 }))
@@ -1287,16 +1279,8 @@ impl ProjectWindow {
                                 )
                                 .child(
                                     div().key_context("RenameInput").child(
-                                        text_input("rename-input")
-                                            .state(rename.input.downgrade())
-                                            .caret_color(gpui::Hsla::from(colors.text))
-                                            .px_2()
-                                            .py_1()
-                                            .w_full()
-                                            .rounded(px(4.))
-                                            .border_1()
-                                            .border_color(colors.accent)
-                                            .whitespace_nowrap(),
+                                        crate::ui::menu_input("rename-input", cx)
+                                            .state(rename.input.downgrade()),
                                     ),
                                 ),
                         ),
@@ -1317,12 +1301,16 @@ fn response_metrics(
 ) -> Vec<AnyElement> {
     let mut metrics = Vec::new();
     let estimate = if status.output_estimated { "~" } else { "" };
-    let item = |icon, label: String, color| status_bar_item(icon, label, color).into_any_element();
+    let item = |name: &'static str, icon, label: String| {
+        status_bar_item(icon, label, color)
+            .debug_selector(move || name.into())
+            .into_any_element()
+    };
     if let Some(rate) = status.cache_read_rate {
         metrics.push(item(
+            "status-cache",
             ICON_STATUS_CACHE,
             format!("cache {:.1}%", rate * 100.0),
-            color,
         ));
     }
     if let Some(ttft) = status.ttft {
@@ -1331,24 +1319,20 @@ fn response_metrics(
         } else {
             format!("{:.2}s", ttft.as_secs_f64())
         };
-        metrics.push(item(ICON_CLOCK, format!("TTFT {latency}"), color));
+        metrics.push(item("status-ttft", ICON_CLOCK, format!("TTFT {latency}")));
     }
     if let Some(speed) = status.tokens_per_second {
         metrics.push(item(
+            "status-speed",
             ICON_STATUS_SPEED,
             format!("{estimate}{speed:.0} tok/s"),
-            color,
         ));
     }
 
     metrics
 }
 
-fn status_bar_item(
-    icon: &'static [u8],
-    label: impl Into<SharedString>,
-    color: Rgba,
-) -> impl IntoElement {
+fn status_bar_item(icon: &'static [u8], label: impl Into<SharedString>, color: Rgba) -> gpui::Div {
     div()
         .flex()
         .flex_shrink_0()

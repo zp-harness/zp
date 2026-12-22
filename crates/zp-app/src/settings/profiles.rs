@@ -642,7 +642,7 @@ impl SettingsWindow {
                 .justify_center()
                 .bg(gpui::rgba(0x0000_0088))
                 .child(
-                    div()
+                    crate::ui::popup(cx)
                         .id("profile-editor")
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .w(px(560.))
@@ -652,10 +652,6 @@ impl SettingsWindow {
                         .flex_col()
                         .gap_4()
                         .bg(colors.background)
-                        .border_1()
-                        .border_color(colors.border)
-                        .rounded(px(13.))
-                        .shadow_lg()
                         .child(
                             div()
                                 .text_size(px(17.))

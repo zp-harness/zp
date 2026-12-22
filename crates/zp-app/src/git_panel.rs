@@ -14,9 +14,7 @@ use gpui::{
     Subscription, Task, UniformListScrollHandle, Window, anchored, deferred, div, prelude::*, px,
     svg, uniform_list,
 };
-use gpui_elements::editable_text::{
-    EditableTextState, StringStorage, TextChanged, text_area, text_input,
-};
+use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_area};
 use zp_core::changes::RevertStatus;
 use zp_core::git::{
     Branch, Commit, CommitOptions, FileText, GitFile, GitFileStatus, GitStatus, file_in_worktree,
@@ -26,7 +24,7 @@ use crate::context_menu::ContextMenu;
 use crate::diff_view::DiffItem;
 use crate::store::AppModels;
 use crate::theme::ActiveTheme;
-use crate::ui::{COMPOSER_CARD_RADIUS, COMPOSER_MIN_HEIGHT, tooltip};
+use crate::ui::{COMPOSER_MIN_HEIGHT, PANEL_RADIUS, tooltip};
 
 const ICON_UNDO: &[u8] = include_bytes!("../../../assets/icons/undo-2.svg");
 const ICON_DISCARD: &[u8] = include_bytes!("../../../assets/icons/trash-2.svg");
@@ -1730,15 +1728,15 @@ impl GitPanel {
                                     .max_h(px(220.))
                                 })
                                 .overflow_y_scroll()
-                                .pl_3()
-                                .pr(px(36.))
-                                .pt_2()
+                                .pl(px(crate::ui::EDITOR_PADDING_X))
+                                .pr(px(40.))
+                                .pt(px(crate::ui::EDITOR_PADDING_TOP))
                                 .pb_1()
                                 .text_size(px(12.)),
                         ),
                 )
                 .child(
-                    div().absolute().top(px(6.)).right(px(8.)).child(
+                    div().absolute().top(px(10.)).right(px(12.)).child(
                         icon_button(
                             "git-commit-maximize",
                             if maximized {
@@ -1774,7 +1772,7 @@ impl GitPanel {
             .when(maximized && !collapsed, |this| this.flex_1().min_h_0())
             .mx_3()
             .mt_1()
-            .rounded(px(COMPOSER_CARD_RADIUS))
+            .rounded(px(PANEL_RADIUS))
             .bg(colors.background)
             .children(editor)
             .child(
@@ -2019,16 +2017,10 @@ impl GitPanel {
             let current = branch.current;
             let remote = branch.remote;
             let summary = branch.summary.clone();
-            div()
-                .id(("git-branch-item", index))
+            crate::ui::menu_item(("git-branch-item", index), cx)
                 .debug_selector(move || format!("git-branch-item-{index}"))
                 .flex()
                 .flex_col()
-                .px_2()
-                .py_1()
-                .rounded(px(4.))
-                .cursor_pointer()
-                .hover(|s| s.bg(colors.surface_hover))
                 .child(
                     div()
                         .flex()
@@ -2055,48 +2047,23 @@ impl GitPanel {
                 .on_click(cx.listener(move |this, _, _, cx| this.switch_branch(branch.clone(), cx)))
         });
         let create_row = create.map(|name| {
-            div()
-                .id("git-branch-create")
-                .px_2()
-                .py_1()
-                .rounded(px(4.))
-                .cursor_pointer()
+            crate::ui::menu_item("git-branch-create", cx)
                 .text_color(colors.accent)
-                .hover(|s| s.bg(colors.surface_hover))
                 .child(format!("+ Create branch “{name}”"))
                 .on_click(cx.listener(move |this, _, _, cx| this.create_branch(name.clone(), cx)))
         });
         Some(
-            div()
-                .occlude()
+            crate::ui::menu(cx)
                 .key_context("BranchPicker")
                 .mx_2()
-                .p_1()
-                .flex()
-                .flex_col()
-                .gap_0p5()
+                .gap_1p5()
                 .max_h(px(320.))
-                .bg(colors.surface)
-                .border_1()
-                .border_color(colors.border)
-                .rounded(px(6.))
-                .shadow_lg()
                 .text_size(px(12.))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_branch_picker(cx)))
                 .child(
-                    text_input("git-branch-filter")
+                    crate::ui::menu_input("git-branch-filter", cx)
                         .state(picker.filter.downgrade())
-                        .placeholder("Switch to or create a branch…")
-                        .placeholder_color(gpui::Hsla::from(colors.text_muted))
-                        .caret_color(gpui::Hsla::from(colors.text))
-                        .w_full()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.background)
-                        .whitespace_nowrap(),
+                        .placeholder("Switch to or create a branch…"),
                 )
                 .child(
                     div()

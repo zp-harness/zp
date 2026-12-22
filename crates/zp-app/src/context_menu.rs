@@ -170,17 +170,11 @@ impl Render for ContextMenu {
                     handler,
                 } => {
                     let handler = handler.clone();
-                    div()
-                        .id(("menu-item", index))
+                    crate::ui::menu_item(("menu-item", index), cx)
                         .flex()
                         .items_center()
                         .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.))
-                        .cursor_pointer()
                         .when(*destructive, |this| this.text_color(colors.error))
-                        .hover(|s| s.bg(colors.surface_hover))
                         .when(toggles, |this| {
                             this.child(
                                 div()
@@ -198,23 +192,14 @@ impl Render for ContextMenu {
                         .into_any_element()
                 }
             });
-        div()
+        crate::ui::menu(cx)
             .key_context("ContextMenu")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|_, _: &DismissMenu, _, cx| cx.emit(DismissEvent)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
-            .occlude()
             .min_w(px(180.))
-            .p_1()
-            .flex()
-            .flex_col()
-            .bg(colors.surface)
             .text_color(colors.text)
             .text_size(px(13.))
-            .border_1()
-            .border_color(colors.border)
-            .rounded(px(6.))
-            .shadow_lg()
             .children(items)
     }
 }

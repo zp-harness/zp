@@ -139,6 +139,10 @@ pub fn run(out: PathBuf) {
         tool_headers(&mut cx, &root, &out);
         return;
     }
+    if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("menus") {
+        composer_menus(&mut cx, data.path(), &root, &out);
+        return;
+    }
     if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("composer") {
         composer_edges(&mut cx, &root, &out);
         return;
@@ -242,13 +246,28 @@ pub fn run(out: PathBuf) {
         return;
     }
     if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("live-status") {
-        for (name, width, height) in [("desktop", 1280., 820.), ("compact", 800., 620.)] {
+        for (name, width, height) in [
+            ("desktop", 1280., 820.),
+            ("compact", 800., 620.),
+            ("small", 720., 480.),
+        ] {
             let window = cx
                 .open_offscreen_window(size(px(width), px(height)), |window, cx| {
                     let session = zp_session::Session::in_memory(&root);
                     cx.new(|cx| ProjectWindow::new_with_session(root.clone(), session, window, cx))
                 })
                 .unwrap();
+            window
+                .update(&mut cx, |project, _, cx| {
+                    project
+                        .active_conversation()
+                        .unwrap()
+                        .update(cx, |view, cx| {
+                            view.inject(vec![AgentEvent::ModelRequestStart], true, cx);
+                        });
+                })
+                .unwrap();
+            pump(&mut cx, Duration::from_millis(150));
             cx.update_window(window.into(), |view, _, cx| {
                 let conversation = view.downcast::<ProjectWindow>().unwrap();
                 let conversation = conversation.read(cx).active_conversation().unwrap().clone();
@@ -273,6 +292,18 @@ pub fn run(out: PathBuf) {
                 .unwrap()
                 .save(out.join(format!("live-status-{name}.png")))
                 .unwrap();
+            if name == "desktop" {
+                cx.simulate_click(
+                    window.into(),
+                    point(px(width - 42.), px(height - 18.)),
+                    Modifiers::none(),
+                );
+                pump(&mut cx, Duration::from_millis(180));
+                cx.capture_screenshot(window.into())
+                    .unwrap()
+                    .save(out.join("live-status-details.png"))
+                    .unwrap();
+            }
         }
         println!("live status screenshots written to {}", out.display());
         return;
@@ -1118,6 +1149,80 @@ fn shift_timestamps(path: &std::path::Path, age_ms: i64) {
         })
         .collect();
     std::fs::write(path, lines.join("\n") + "\n").unwrap();
+}
+
+/// The same composer in its centered and docked layouts, with each kind of menu open.
+fn composer_menus(
+    cx: &mut VisualTestAppContext,
+    data: &std::path::Path,
+    root: &std::path::Path,
+    out: &std::path::Path,
+) {
+    use zp_core::settings::ThemeChoice;
+    for (name, description) in [
+        ("review", "Review the staged changes"),
+        ("release", "Build and publish a release"),
+    ] {
+        let dir = data.join("skills").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {description}\n---\nSteps"),
+        )
+        .unwrap();
+    }
+    for (mode, theme) in [("dark", ThemeChoice::Dark), ("light", ThemeChoice::Light)] {
+        cx.update(|cx| {
+            crate::store::AppSettings::update(cx, |settings| settings.theme = Some(theme)).unwrap();
+        });
+        let mut session = zp_session::Session::in_memory(root);
+        if mode == "light" {
+            session
+                .append_message(AgentMessage::user("Review this project."))
+                .unwrap();
+        }
+        let window = cx
+            .open_offscreen_window(size(px(880.), px(720.)), |window, cx| {
+                cx.new(|cx| ProjectWindow::new_with_session(root.to_owned(), session, window, cx))
+            })
+            .unwrap();
+        let any = window.into();
+        let chat = window
+            .update(cx, |view, _, _| view.active_conversation().unwrap().clone())
+            .unwrap();
+        let capture = |cx: &mut VisualTestAppContext, name: &str| {
+            pump(cx, Duration::from_millis(250));
+            cx.capture_screenshot(any)
+                .unwrap()
+                .save(out.join(format!("{mode}-{name}.png")))
+                .unwrap();
+        };
+        capture(cx, "composer");
+        for (name, key) in [("commands", "/"), ("files", "@"), ("skills", "$re")] {
+            cx.simulate_input(any, key);
+            capture(cx, name);
+            cx.update(|cx| chat.update(cx, |c, cx| c.set_draft("", cx)));
+            pump(cx, Duration::from_millis(50));
+        }
+        for (name, picker) in [
+            ("permissions", Picker::Permissions),
+            ("models", Picker::Model),
+        ] {
+            window
+                .update(cx, |_, window, cx| {
+                    chat.update(cx, |c, cx| c.toggle_picker(picker, window, cx))
+                })
+                .unwrap();
+            capture(cx, name);
+        }
+        window
+            .update(cx, |view, window, cx| {
+                chat.update(cx, |c, cx| c.toggle_picker(Picker::Model, window, cx));
+                view.toggle_palette(window, cx);
+            })
+            .unwrap();
+        capture(cx, "palette");
+    }
 }
 
 /// Exercise the empty state and the opaque floating composer over short and scrolling transcripts.

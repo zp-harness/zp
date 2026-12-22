@@ -11,12 +11,12 @@ use serde_json::Value;
 use zp_tools::{Answer, AskOutcome, Question, TodoList, TodoStatus};
 
 use super::disclosure::collapsible;
-use super::render::icon_button;
+use super::render::{icon_button, tool_card};
 use super::{ConversationEvent, ConversationView};
 use crate::approvals::PendingQuestions;
 use crate::store::AppStore;
 use crate::theme::ActiveTheme;
-use crate::ui::{COMPOSER_CARD_RADIUS, TAB_WIDTH, disclosure_icon, expand_tabs};
+use crate::ui::{PANEL_RADIUS, TAB_WIDTH, disclosure_icon, expand_tabs};
 
 const ICON_CLOSE: &[u8] = include_bytes!("../../../../assets/icons/x.svg");
 
@@ -234,6 +234,7 @@ impl ConversationView {
         } else {
             "Skip questions"
         };
+        let surface = tool_card(cx);
         let questions = card.questions.iter().enumerate().map(|(q, question)| {
             let options = question.options.iter().enumerate().map(|(o, option)| {
                 let picked = card.selected[q][o];
@@ -271,7 +272,7 @@ impl ConversationView {
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .text_color(colors.text_muted)
-                    .when(picked, |s| s.bg(colors.accent.opacity(0.10)))
+                    .when(picked, |s| s.bg(colors.surface_hover))
                     .hover(|s| s.bg(colors.surface_hover))
                     .map(|row| {
                         if direct {
@@ -338,7 +339,7 @@ impl ConversationView {
                                 .mt(px(3.))
                                 .size(px(16.))
                                 .flex_shrink_0()
-                                .text_color(colors.accent),
+                                .text_color(colors.text_muted),
                         )
                         .child(
                             div()
@@ -373,8 +374,8 @@ impl ConversationView {
                         .pl_2p5()
                         .pr_1()
                         .py_1()
-                        .bg(colors.surface)
-                        .rounded(px(8.))
+                        .bg(colors.background)
+                        .rounded(px(7.))
                         .child(
                             text_input(ElementId::Name(
                                 format!("question-text-{call_id}-{q}").into(),
@@ -395,15 +396,12 @@ impl ConversationView {
                 )
         });
         Some(
-            div()
+            surface
                 .debug_selector(|| "pending-questions".into())
                 .flex()
                 .flex_col()
                 .gap_4()
                 .p_3()
-                .rounded(px(COMPOSER_CARD_RADIUS))
-                .border_1()
-                .border_color(colors.border)
                 .children(questions)
                 .when(!direct, |s| {
                     s.child(
@@ -550,7 +548,7 @@ impl ConversationView {
                 .flex_col()
                 .px_3()
                 .py_1p5()
-                .rounded(px(COMPOSER_CARD_RADIUS))
+                .rounded(px(PANEL_RADIUS))
                 .border_1()
                 .border_color(colors.border)
                 .bg(colors.surface)
@@ -624,19 +622,23 @@ fn answer_button(
                             .data(include_bytes!("../../../../assets/icons/arrow-up.svg"))
                             .size(px(15.))
                             .text_color(if ready {
-                                colors.accent_text
+                                colors.background
                             } else {
                                 colors.text_muted
                             }),
                     )
             } else {
-                button.px_3().py_1p5().bg(colors.surface).child("Submit")
+                button
+                    .px_3()
+                    .py_1p5()
+                    .bg(colors.surface_hover)
+                    .child("Submit")
             }
         })
         .when(ready, |button| {
             button
-                .bg(colors.accent)
-                .text_color(colors.accent_text)
+                .bg(colors.text)
+                .text_color(colors.background)
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.86))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -651,7 +653,7 @@ fn answer_button(
 fn choice_mark(multi: bool, picked: bool, cx: &Context<ConversationView>) -> impl IntoElement {
     let colors = &cx.theme().colors;
     let border = if picked {
-        colors.accent
+        colors.text
     } else {
         colors.text_muted
     };
@@ -667,14 +669,14 @@ fn choice_mark(multi: bool, picked: bool, cx: &Context<ConversationView>) -> imp
         .border_color(border);
     if multi {
         mark.rounded(px(3.)).when(picked, |this| {
-            this.bg(colors.accent)
-                .text_color(colors.accent_text)
+            this.bg(colors.text)
+                .text_color(colors.background)
                 .text_size(px(10.))
                 .child("✓")
         })
     } else {
         mark.rounded_full().when(picked, |this| {
-            this.child(div().size(px(6.)).rounded_full().bg(colors.accent))
+            this.child(div().size(px(6.)).rounded_full().bg(colors.text))
         })
     }
 }
@@ -683,7 +685,7 @@ fn todo_row(item: &zp_tools::TodoItem, cx: &Context<ConversationView>) -> impl I
     let colors = &cx.theme().colors;
     let (mark, color) = match item.status {
         TodoStatus::Completed => ("✓", colors.success),
-        TodoStatus::InProgress => ("▸", colors.accent),
+        TodoStatus::InProgress => ("▸", colors.text),
         TodoStatus::Pending => ("○", colors.text_muted),
     };
     div()

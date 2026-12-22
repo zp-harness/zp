@@ -11,7 +11,7 @@ use gpui::{
     Window, anchored, canvas, deferred, div, ease_out_quint, linear_color_stop, linear_gradient,
     list, point, prelude::*, px, relative, svg,
 };
-use gpui_elements::editable_text::{text_area, text_input};
+use gpui_elements::editable_text::text_area;
 use regex::{Captures, Regex};
 use serde_json::Value;
 use zp_ai::{AssistantContent, StopReason, ToolCall};
@@ -31,8 +31,8 @@ use crate::selectable_text::SelectableText;
 use crate::store::AppSettings;
 use crate::theme::ActiveTheme;
 use crate::ui::{
-    COMPOSER_CARD_RADIUS, COMPOSER_MIN_HEIGHT, TAB_WIDTH, TERMINAL_TAB_WIDTH, disclosure_icon,
-    expand_tabs, model_display_name,
+    COMPOSER_MIN_HEIGHT, PANEL_RADIUS, TAB_WIDTH, TERMINAL_TAB_WIDTH, disclosure_icon, expand_tabs,
+    model_display_name,
 };
 use zp_core::settings::BlockDisplay;
 use zp_core::subagents::Status as SubagentStatus;
@@ -417,7 +417,7 @@ pub(super) fn tool_header(
     let raw = expand_tabs(&raw, TAB_WIDTH);
     let (name, target, icon) = tool_title(call, phase, change, &raw);
     let (label, tint) = match phase {
-        ToolPhase::Running => ("running", colors.accent),
+        ToolPhase::Running => ("running", colors.text),
         ToolPhase::Done => ("done", colors.text_muted),
         ToolPhase::Notice(label, _) => (label, colors.text_muted),
     };
@@ -498,14 +498,19 @@ pub(super) fn disclosure_body(content: impl IntoElement, color: Rgba) -> AnyElem
         .into_any_element()
 }
 
-/// A file preview occupies the full header width, without the text block's left rule.
-pub(super) fn file_preview(content: impl IntoElement, cx: &App) -> Div {
+/// Shared surface for file previews and interactive questions.
+pub(super) fn tool_card(cx: &App) -> Div {
     div()
-        .debug_selector(|| "tool-file-preview".into())
         .w_full()
-        .p_2()
         .rounded(px(10.))
         .bg(cx.theme().colors.surface)
+}
+
+/// A file preview occupies the full header width, without the text block's left rule.
+pub(super) fn file_preview(content: impl IntoElement, cx: &App) -> Div {
+    tool_card(cx)
+        .debug_selector(|| "tool-file-preview".into())
+        .p_2()
         .child(
             div()
                 .debug_selector(|| "tool-file-preview-content".into())
@@ -532,11 +537,7 @@ pub(super) fn tool_body(content: AnyElement, file: bool, cx: &App) -> AnyElement
 
 pub(super) fn thinking_label(live: bool, openness: f32, cx: &App) -> Div {
     let colors = &cx.theme().colors;
-    let tint = if live {
-        colors.accent
-    } else {
-        colors.text_muted
-    };
+    let tint = if live { colors.text } else { colors.text_muted };
     disclosure_row()
         .child(disclosure_label(
             include_bytes!("../../../../assets/icons/activity.svg"),
@@ -1101,7 +1102,7 @@ impl ConversationView {
             .gap_2()
             .px_3()
             .py_2()
-            .rounded(px(COMPOSER_CARD_RADIUS))
+            .rounded(px(PANEL_RADIUS))
             .bg(colors.surface)
             .child(
                 text_area("message-editor")
@@ -1171,7 +1172,7 @@ impl ConversationView {
             .gap_1()
             .px_3p5()
             .py_2p5()
-            .rounded(px(COMPOSER_CARD_RADIUS))
+            .rounded(px(PANEL_RADIUS))
             .text_size(cx.theme().metrics.font_size + px(1.))
             .bg(
                 gpui::Hsla::from(colors.accent).opacity(if cx.theme().is_dark {
@@ -1978,17 +1979,12 @@ impl ConversationView {
                 } else {
                     String::new()
                 };
-                div()
-                    .id(id("model", index))
+                crate::ui::menu_item(id("model", index), cx)
+                    .line_height(px(20.))
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(4.))
-                    .cursor_pointer()
                     .when(index == highlighted, |this| this.bg(colors.surface_hover))
-                    .hover(|s| s.bg(colors.surface_hover))
                     .child(picker_checkmark(selected, colors.text))
                     .child(
                         div()
@@ -2000,6 +1996,8 @@ impl ConversationView {
                     .child(
                         div()
                             .flex_shrink_0()
+                            .max_w(px(155.))
+                            .truncate()
                             .text_size(px(11.))
                             .text_color(colors.text_muted)
                             .child(format!("{} {context}", choice.provider_name)),
@@ -2012,11 +2010,9 @@ impl ConversationView {
             .id("model-list")
             .flex()
             .flex_col()
-            .max_h(px(320.))
+            .max_h(px(300.))
             .overflow_y_scroll()
             .track_scroll(&self.model_scroll)
-            .px_1()
-            .pb_1()
             .children(items)
             .when(total == 0, |this| {
                 let none_available = self.model_choices(cx).is_empty();
@@ -2055,22 +2051,14 @@ impl ConversationView {
                 )
             });
         self.popover(
-            div()
+            crate::ui::menu(cx)
                 .w(px(420.))
+                .gap_1p5()
                 .child(
-                    div().key_context("ModelPicker").p_2().child(
-                        text_input("model-filter")
+                    div().key_context("ModelPicker").child(
+                        crate::ui::menu_input("model-filter", cx)
                             .state(self.model_filter.downgrade())
-                            .placeholder("Filter models…")
-                            .placeholder_color(gpui::Hsla::from(colors.text_muted))
-                            .caret_color(gpui::Hsla::from(colors.text))
-                            .px_2()
-                            .py_1()
-                            .w_full()
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(colors.border)
-                            .whitespace_nowrap(),
+                            .placeholder("Filter models…"),
                     ),
                 )
                 .child(list),
@@ -2089,29 +2077,21 @@ impl ConversationView {
             .into_iter()
             .enumerate()
             .map(|(index, level)| {
-                div()
-                    .id(id("thinking-level", index))
+                crate::ui::menu_item(id("thinking-level", index), cx)
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(colors.surface_hover))
                     .child(picker_checkmark(level == current, colors.text))
                     .child(level.as_str())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_thinking(level, window, cx)
                     }))
             });
-        self.popover(div().w(px(160.)).p_1().children(items), cx)
+        self.popover(crate::ui::menu(cx).w(px(160.)).children(items), cx)
     }
 
-    /// Wraps menu content in a floating panel that opens upward from its anchor.
-    /// A menu above a composer button; it fades in and rises slightly as it opens.
+    /// Anchor a menu above a composer button and animate it into view.
     pub(super) fn popover(&self, content: gpui::Div, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors.clone();
         deferred(
             anchored()
                 .anchor(Anchor::BottomLeft)
@@ -2119,12 +2099,6 @@ impl ConversationView {
                 .snap_to_window_with_margin(px(8.))
                 .child(
                     content
-                        .occlude()
-                        .bg(colors.surface)
-                        .border_1()
-                        .border_color(colors.border)
-                        .rounded(px(8.))
-                        .shadow_lg()
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                             this.picker = None;
                             this.picker_closed_at = Some(std::time::Instant::now());
@@ -2710,36 +2684,42 @@ impl ConversationView {
             .flex()
             .flex_col()
             .debug_selector(|| "composer-card".into())
-            .rounded(px(COMPOSER_CARD_RADIUS))
+            .rounded(px(PANEL_RADIUS))
             .bg(colors.surface)
             .when(!self.attachments.is_empty(), |this| {
-                this.child(div().flex().flex_wrap().gap_1p5().px_3().pt_2().children(
-                    self.attachments.iter().enumerate().map(|(index, image)| {
-                        div()
-                            .id(("attachment", index))
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .px_2()
-                            .py_0p5()
-                            .rounded(px(4.))
-                            .bg(colors.code_background)
-                            .text_size(px(12.))
-                            .child(div().text_color(colors.text_muted).child("Image"))
-                            .child(image.name.clone())
-                            .child(
-                                div()
-                                    .id(("remove-attachment", index))
-                                    .cursor_pointer()
-                                    .text_color(colors.text_muted)
-                                    .hover(|s| s.text_color(colors.error))
-                                    .child("×")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.remove_attachment(index, cx)
-                                    })),
-                            )
-                    }),
-                ))
+                this.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1p5()
+                        .px(px(crate::ui::EDITOR_PADDING_X))
+                        .pt(px(crate::ui::EDITOR_PADDING_TOP))
+                        .children(self.attachments.iter().enumerate().map(|(index, image)| {
+                            div()
+                                .id(("attachment", index))
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(4.))
+                                .bg(colors.code_background)
+                                .text_size(px(12.))
+                                .child(div().text_color(colors.text_muted).child("Image"))
+                                .child(image.name.clone())
+                                .child(
+                                    div()
+                                        .id(("remove-attachment", index))
+                                        .cursor_pointer()
+                                        .text_color(colors.text_muted)
+                                        .hover(|s| s.text_color(colors.error))
+                                        .child("×")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_attachment(index, cx)
+                                        })),
+                                )
+                        })),
+                )
             })
             .child(
                 text_area("composer-input")
@@ -2776,8 +2756,8 @@ impl ConversationView {
                     .min_h(px(if start { 72. } else { COMPOSER_MIN_HEIGHT }))
                     .max_h(px(220.))
                     .overflow_y_scroll()
-                    .px_3()
-                    .pt_2()
+                    .px(px(crate::ui::EDITOR_PADDING_X))
+                    .pt(px(crate::ui::EDITOR_PADDING_TOP))
                     .pb_1(),
             )
             .child(
@@ -2864,7 +2844,7 @@ impl ConversationView {
         };
         let top = space().w_full().max_w(px(START_WIDTH)).px_4().justify_end();
         let top = if let Some(menu) = self.render_completion(cx) {
-            top.child(menu)
+            top.child(menu.mt_3().mb_1())
         } else {
             top.child(
                 div()
@@ -2976,11 +2956,7 @@ impl ConversationView {
                     div()
                         .flex_shrink_0()
                         .w(px(12.))
-                        .text_color(if row.kind == super::tree::NodeKind::User {
-                            colors.accent
-                        } else {
-                            colors.text_muted
-                        })
+                        .text_color(colors.text_muted)
                         .child(if row.kind == super::tree::NodeKind::User {
                             "›"
                         } else {
@@ -3310,74 +3286,69 @@ impl ConversationView {
     }
 
     /// The command, skill or file completion menu above the composer.
-    fn render_completion(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_completion(&self, cx: &mut Context<Self>) -> Option<Div> {
         let completion = self.completion.as_ref()?;
         let colors = cx.theme().colors.clone();
         let mono = cx.theme().metrics.mono_font.clone();
+        let list = div()
+            .id("completion")
+            .max_h(px(240.))
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.completion_scroll)
+            .children(completion.items.iter().enumerate().map(|(index, item)| {
+                let selected = index == completion.selected;
+                let options = completion.kind == super::composer::CompletionKind::Option;
+                // Keep the matched name visible even when the parent path is long.
+                let (label, detail) = if completion.kind == super::composer::CompletionKind::File
+                    && let Some(slash) = item.label.trim_end_matches('/').rfind('/')
+                {
+                    (&item.label[slash + 1..], &item.label[..=slash])
+                } else {
+                    (item.label.as_str(), item.detail.as_str())
+                };
+                crate::ui::menu_item(("completion-item", index), cx)
+                    .line_height(px(20.))
+                    .flex()
+                    .items_baseline()
+                    .gap_3()
+                    .when(selected, |this| this.bg(colors.surface_hover))
+                    .when(options, |this| {
+                        this.child(picker_checkmark(item.current, colors.text))
+                    })
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .max_w_full()
+                            .truncate()
+                            .font_family(mono.clone())
+                            .text_size(px(12.))
+                            .child(label.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(colors.text_muted)
+                            .child(detail.to_owned()),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.accept_completion(Some(index), false, window, cx);
+                    }))
+            }));
         Some(
-            div()
-                .id("completion")
+            crate::ui::menu(cx)
                 .debug_selector(|| "completion-menu".into())
-                .flex()
-                .flex_col()
-                .p_1()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(colors.border)
-                .bg(colors.surface)
                 .w_full()
                 .min_h_0()
-                .max_h(px(280.))
-                .overflow_y_scroll()
-                .track_scroll(&self.completion_scroll)
-                .children(completion.items.iter().enumerate().map(|(index, item)| {
-                    let selected = index == completion.selected;
-                    let options = completion.kind == super::composer::CompletionKind::Option;
-                    // Keep the matched name visible even when the parent path is long.
-                    let (label, detail) = if completion.kind == super::composer::CompletionKind::File
-                        && let Some(slash) = item.label.trim_end_matches('/').rfind('/')
-                    {
-                        (&item.label[slash + 1..], &item.label[..=slash])
-                    } else {
-                        (item.label.as_str(), item.detail.as_str())
-                    };
-                    div()
-                        .id(("completion-item", index))
-                        .flex()
-                        .items_baseline()
-                        .gap_3()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .when(selected, |this| this.bg(colors.surface_hover))
-                        .hover(|s| s.bg(colors.surface_hover))
-                        .when(options, |this| {
-                            this.child(picker_checkmark(item.current, colors.text))
-                        })
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(mono.clone())
-                                .text_size(px(12.))
-                                .child(label.to_owned()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(colors.text_muted)
-                                .child(detail.to_owned()),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.accept_completion(Some(index), false, window, cx);
-                        }))
-                }))
+                .child(list)
                 .child(
                     div()
-                        .px_2()
+                        .flex_shrink_0()
+                        .px_2p5()
                         .pt_1()
+                        .pb_0p5()
                         .text_size(px(11.))
                         .text_color(colors.text_muted)
                         .child(match completion.kind {
@@ -3394,8 +3365,7 @@ impl ConversationView {
                                 "Type to filter · ↑↓ to choose · Tab or Enter to select · Esc to close"
                             }
                         }),
-                )
-                .into_any_element(),
+                ),
         )
     }
 }

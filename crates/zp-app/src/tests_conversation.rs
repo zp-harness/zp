@@ -555,6 +555,8 @@ fn new_chat_completions_keep_the_input_centered_until_sending(cx: &mut TestAppCo
                 menu.origin.y >= bounds("tab-0", cx).unwrap().bottom()
                     && menu.bottom() <= start.origin.y
             );
+            assert_eq!(menu.origin.x, start.origin.x);
+            assert_eq!(menu.size.width, start.size.width);
             assert_eq!(bounds("composer-card", cx).unwrap(), start);
         }
         conversation.update(cx, |view, cx| view.set_draft("", cx));
@@ -1218,6 +1220,18 @@ fn measures_time_to_first_token_and_output_speed(cx: &mut TestAppContext) {
     );
     let speed = final_status.tokens_per_second;
     assert!(speed.is_some_and(|speed| speed > 0.0), "{speed:?}");
+
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    assert!(visual.debug_bounds("context-details-popover").is_none());
+    let context = visual.debug_bounds("status-context").unwrap();
+    for id in ["status-cache", "status-ttft", "status-speed"] {
+        let metric = visual.debug_bounds(id).expect("visible in the status bar");
+        assert!(
+            metric.right() <= context.left(),
+            "{id} overlaps context usage"
+        );
+        assert!(metric.center().y >= context.top() && metric.center().y <= context.bottom());
+    }
 }
 
 #[gpui::test]

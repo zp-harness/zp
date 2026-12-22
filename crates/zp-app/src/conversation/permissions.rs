@@ -415,15 +415,9 @@ impl ConversationView {
             .enumerate()
             .map(|(index, mode)| {
                 let mode_color = permission_mode_color(mode, cx);
-                div()
-                    .id(("permission-mode", index))
+                crate::ui::menu_item(("permission-mode", index), cx)
                     .flex()
                     .flex_col()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(colors.surface_hover))
                     .when_some(mode_color, |this, color| this.text_color(color))
                     .child(
                         div()
@@ -465,7 +459,7 @@ impl ConversationView {
                         this.select_permission_mode(mode, window, cx)
                     }))
             });
-        self.popover(div().w(px(320.)).p_1().children(items), cx)
+        self.popover(crate::ui::menu(cx).w(px(320.)).children(items), cx)
     }
 
     /// ACP agents own their tool calls, so these approvals have no transcript row.

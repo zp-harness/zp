@@ -653,17 +653,15 @@ impl SettingsWindow {
                 })
                 .take(200)
                 .collect();
-            div()
+            crate::ui::menu(cx)
                 .mt_1()
                 .w_full()
-                .flex()
-                .flex_col()
-                .p_1()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(colors.border)
-                .bg(colors.surface)
-                .child(text_field(&self.model_filter, "Filter models…", cx))
+                .gap_1p5()
+                .child(
+                    crate::ui::menu_input("default-model-filter", cx)
+                        .state(self.model_filter.downgrade())
+                        .placeholder("Filter models…"),
+                )
                 .child(
                     div()
                         .id("default-model-list")
@@ -1377,17 +1375,10 @@ fn menu_item(
     selected: bool,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
-    let colors = cx.theme().colors.clone();
-    div()
-        .id(id)
+    crate::ui::menu_item(id, cx)
         .flex()
         .gap_2()
-        .px_2()
-        .py_1()
-        .rounded(px(4.))
-        .cursor_pointer()
         .text_size(px(12.))
-        .hover(move |s| s.bg(colors.surface_hover))
         .child(
             div()
                 .w(px(12.))

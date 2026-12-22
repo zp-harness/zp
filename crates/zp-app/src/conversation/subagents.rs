@@ -416,11 +416,7 @@ impl ConversationView {
                             .data(include_bytes!("../../../../assets/icons/session-tree.svg"))
                             .size(px(14.))
                             .flex_shrink_0()
-                            .text_color(if shown {
-                                colors.accent
-                            } else {
-                                colors.text_muted
-                            }),
+                            .text_color(colors.text_muted),
                     )
                     .child(
                         div()
@@ -528,11 +524,7 @@ impl ConversationView {
                             ))
                             .flex_shrink_0()
                             .size(px(12.))
-                            .text_color(if shown {
-                                colors.accent
-                            } else {
-                                colors.text_muted
-                            }),
+                            .text_color(colors.text_muted),
                     ),
             )
             .children(detail)
