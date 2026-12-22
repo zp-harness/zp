@@ -79,6 +79,7 @@ impl ProjectWindow {
     pub(super) fn render_context_popover(
         &self,
         details: &ContextCacheDetails,
+        status: &crate::conversation::ConversationStatus,
         openness: f32,
         closing: bool,
         window: &mut Window,
@@ -109,6 +110,7 @@ impl ProjectWindow {
             colors.success
         };
 
+        let metrics = super::response_metrics(status, colors.text_muted);
         let card = gpui::div()
             .id("context-details-popover")
             .debug_selector(|| "context-details-popover".into())
@@ -143,6 +145,16 @@ impl ProjectWindow {
                 ))
             })
             .child(render_header(status_dot, &colors))
+            .when(!metrics.is_empty(), |card| {
+                card.child(
+                    gpui::div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_3()
+                        .text_size(px(12.))
+                        .children(metrics),
+                )
+            })
             .child(divider(colors.border))
             .child(render_composition(details, is_dark, track_color, &colors))
             .child(divider(colors.border))

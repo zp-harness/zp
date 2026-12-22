@@ -112,6 +112,11 @@ pub fn run(out: PathBuf) {
         models.set_provider(Arc::new(faux.clone()));
         AppModels::set(models, false, cx);
     });
+    if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("home") {
+        home(&mut cx, &root, &out);
+        tabs_and_history(&mut cx, &data_dir_of(&data), &root, &out);
+        return;
+    }
     if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("settings") {
         settings_pages(&mut cx, &out);
         use crate::settings::{Page, SettingsWindow};
@@ -390,6 +395,82 @@ pub fn run(out: PathBuf) {
     settings_pages(&mut cx, &out);
     advanced(&mut cx, &faux, &data_dir_of(&data), &out);
     println!("screenshots written to {}", out.display());
+}
+
+fn home(cx: &mut VisualTestAppContext, root: &std::path::Path, out: &std::path::Path) {
+    for (w, h, name) in [
+        (880., 600., "welcome-empty"),
+        (880., 600., "welcome"),
+        (640., 420., "small-welcome"),
+    ] {
+        if name == "welcome" {
+            for (index, project_name) in [
+                "docs",
+                "terminal",
+                "archive",
+                "rust-sdk",
+                "ui-components",
+                "web-console",
+                "workspace",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let path = root.join(project_name);
+                if project_name != "archive" {
+                    std::fs::create_dir_all(&path).unwrap();
+                }
+                cx.update(|cx| {
+                    crate::store::AppStore::update(cx, |state| {
+                        state.touch_recent(&path);
+                        state.recent_projects[0].last_opened -=
+                            (6 - index as i64).pow(2) * 1_200_000;
+                    })
+                });
+            }
+        }
+        let window = cx
+            .open_offscreen_window(size(px(w), px(h)), |window, cx| {
+                cx.new(|cx| crate::welcome::WelcomeView::new(window, cx))
+            })
+            .unwrap();
+        pump(cx, Duration::from_millis(160));
+        cx.capture_screenshot(window.into())
+            .unwrap()
+            .save(out.join(format!("{name}.png")))
+            .unwrap();
+    }
+    let models = cx.update(|cx| cx.global::<AppModels>().models.clone());
+    cx.update(|cx| AppModels::set(Models::new(), false, cx));
+    let window = cx
+        .open_offscreen_window(size(px(980.), px(640.)), |window, cx| {
+            cx.new(|cx| ProjectWindow::new(root.join("web-console"), window, cx))
+        })
+        .unwrap();
+    pump(cx, Duration::from_millis(240));
+    cx.capture_screenshot(window.into())
+        .unwrap()
+        .save(out.join("no-provider.png"))
+        .unwrap();
+    cx.update(|cx| AppModels::set(models, false, cx));
+    for (w, h, name) in [(1280., 820., "project"), (720., 480., "small-project")] {
+        let window = cx
+            .open_offscreen_window(size(px(w), px(h)), |window, cx| {
+                cx.new(|cx| ProjectWindow::new(root.join("workspace"), window, cx))
+            })
+            .unwrap();
+        pump(cx, Duration::from_millis(220));
+        cx.capture_screenshot(window.into())
+            .unwrap()
+            .save(out.join(format!("{name}.png")))
+            .unwrap();
+        cx.simulate_input(window.into(), "/");
+        pump(cx, Duration::from_millis(160));
+        cx.capture_screenshot(window.into())
+            .unwrap()
+            .save(out.join(format!("{name}-commands.png")))
+            .unwrap();
+    }
 }
 
 fn update_settings(cx: &mut VisualTestAppContext, root: &std::path::Path, out: &std::path::Path) {

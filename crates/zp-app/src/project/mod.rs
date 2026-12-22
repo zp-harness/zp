@@ -51,7 +51,7 @@ const ICON_STATUS_ALERT: &[u8] = include_bytes!("../../../../assets/icons/circle
 const ICON_STATUS_ACTIVITY: &[u8] = include_bytes!("../../../../assets/icons/activity.svg");
 const ICON_STATUS_TOKENS: &[u8] = include_bytes!("../../../../assets/icons/zap.svg");
 const ICON_STATUS_CACHE: &[u8] = include_bytes!("../../../../assets/icons/database.svg");
-const ICON_STATUS_TTFT: &[u8] = include_bytes!("../../../../assets/icons/clock.svg");
+const ICON_CLOCK: &[u8] = include_bytes!("../../../../assets/icons/clock.svg");
 const ICON_STATUS_SPEED: &[u8] = include_bytes!("../../../../assets/icons/gauge.svg");
 const ICON_STATUS_COST: &[u8] = include_bytes!("../../../../assets/icons/circle-dollar-sign.svg");
 const ICON_STATUS_CONTEXT: &[u8] = include_bytes!("../../../../assets/icons/chart-pie.svg");
@@ -390,7 +390,10 @@ impl ProjectWindow {
     fn empty(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        let layout = AppStore::state(cx).project(&root).layout;
+        let mut layout = AppStore::state(cx).project(&root).layout;
+        if layout.auto_sidebar {
+            layout.sidebar_visible = false;
+        }
 
         let geometry_root = root.clone();
         let search = cx.new(|cx| EditableTextState::new(StringStorage::default(), cx));
@@ -623,6 +626,7 @@ impl ProjectWindow {
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        self.layout.auto_sidebar = false;
         self.layout.sidebar_visible = !self.layout.sidebar_visible;
         self.save_layout(cx);
         cx.notify();
@@ -953,6 +957,12 @@ impl ProjectWindow {
     ) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let status = self.active_conversation().map(|c| c.read(cx).status());
+        let empty = self
+            .active_conversation()
+            .is_none_or(|c| c.read(cx).is_empty());
+        if empty {
+            self.context_popover.set_open(false, cx);
+        }
         let running_tabs = self
             .tabs
             .iter()
@@ -995,47 +1005,30 @@ impl ProjectWindow {
         // The model and reasoning level are shown under the composer.
         if let Some((status, model)) = status
             .as_ref()
-            .and_then(|s| s.model.clone().map(|m| (s, m)))
+            .filter(|_| !empty)
+            .and_then(|s| s.model.as_ref().map(|m| (s, m)))
         {
             let usage = &status.usage;
             let estimate = if status.output_estimated { "~" } else { "" };
             let input = usage.input + usage.cache_read + usage.cache_write;
-            right.push(item(
-                ICON_STATUS_TOKENS,
-                format!("{estimate}{} tokens", format_tokens(input + usage.output)),
-                colors.text_muted,
-            ));
-            if let Some(rate) = status.cache_read_rate {
+            if input + usage.output > 0 {
                 right.push(item(
-                    ICON_STATUS_CACHE,
-                    format!("cache {:.1}%", rate * 100.0),
+                    ICON_STATUS_TOKENS,
+                    format!("{estimate}{} tokens", format_tokens(input + usage.output)),
                     colors.text_muted,
                 ));
             }
-            if let Some(ttft) = status.ttft {
-                let latency = if ttft.as_secs() == 0 {
-                    format!("{}ms", ttft.as_millis())
-                } else {
-                    format!("{:.2}s", ttft.as_secs_f64())
-                };
+            // Keep live performance details accessible for models without a context meter.
+            if model.context_window == 0 {
+                right.extend(response_metrics(status, colors.text_muted));
+            }
+            if usage.cost > 0. {
                 right.push(item(
-                    ICON_STATUS_TTFT,
-                    format!("TTFT {latency}"),
+                    ICON_STATUS_COST,
+                    format!("{estimate}${:.4}", usage.cost),
                     colors.text_muted,
                 ));
             }
-            if let Some(speed) = status.tokens_per_second {
-                right.push(item(
-                    ICON_STATUS_SPEED,
-                    format!("{estimate}{speed:.0} tok/s"),
-                    colors.text_muted,
-                ));
-            }
-            right.push(item(
-                ICON_STATUS_COST,
-                format!("{estimate}${:.4}", usage.cost),
-                colors.text_muted,
-            ));
             if model.context_window > 0 {
                 let context_tokens = |tokens| match tokens {
                     1_000..1_000_000 => format!("{:.0}k", tokens as f64 / 1_000.0),
@@ -1098,7 +1091,7 @@ impl ProjectWindow {
                         .when_some(details, |this, details| {
                             this.child(div().absolute().top_0().right_0().child(
                                 self.render_context_popover(
-                                    &details, openness, closing, window, cx,
+                                    &details, status, openness, closing, window, cx,
                                 ),
                             ))
                         })
@@ -1278,6 +1271,39 @@ impl ProjectWindow {
 }
 
 use crate::ui::format_tokens;
+
+fn response_metrics(
+    status: &crate::conversation::ConversationStatus,
+    color: Rgba,
+) -> Vec<AnyElement> {
+    let mut metrics = Vec::new();
+    let estimate = if status.output_estimated { "~" } else { "" };
+    let item = |icon, label: String, color| status_bar_item(icon, label, color).into_any_element();
+    if let Some(rate) = status.cache_read_rate {
+        metrics.push(item(
+            ICON_STATUS_CACHE,
+            format!("cache {:.1}%", rate * 100.0),
+            color,
+        ));
+    }
+    if let Some(ttft) = status.ttft {
+        let latency = if ttft.as_secs() == 0 {
+            format!("{}ms", ttft.as_millis())
+        } else {
+            format!("{:.2}s", ttft.as_secs_f64())
+        };
+        metrics.push(item(ICON_CLOCK, format!("TTFT {latency}"), color));
+    }
+    if let Some(speed) = status.tokens_per_second {
+        metrics.push(item(
+            ICON_STATUS_SPEED,
+            format!("{estimate}{speed:.0} tok/s"),
+            color,
+        ));
+    }
+
+    metrics
+}
 
 fn status_bar_item(
     icon: &'static [u8],

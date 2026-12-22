@@ -1656,6 +1656,7 @@ fn panel_sides_are_saved_and_dock_the_panels(cx: &mut TestAppContext) {
 
     let (_dir, project) = project_dir();
     let project_window = open(cx, &project);
+    cx.dispatch_action(project_window.into(), crate::actions::ToggleSidebar);
     cx.dispatch_action(project_window.into(), crate::actions::ToggleRightPanel);
     cx.run_until_parked();
     let (sidebar, right, width) = project_window

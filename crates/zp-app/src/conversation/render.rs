@@ -283,7 +283,7 @@ fn ghost_button_with_color(
             s.bg(colors.surface_hover)
                 .text_color(color.unwrap_or(colors.text))
         })
-        .child(label.into())
+        .child(div().min_w_0().truncate().child(label.into()))
 }
 
 impl ConversationView {
@@ -2303,21 +2303,44 @@ impl ConversationView {
         )
     }
 
-    fn render_composer(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_composer(&self, start: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         if self.coding.is_none() {
             return div().into_any_element();
         }
         let model = self.model();
         let thinking = self.effective_thinking();
-        let none_available = self.model_choices(cx).is_empty();
+        // Avoid building the entire model picker on every keystroke.
+        let connected = model
+            .as_ref()
+            .is_some_and(|m| crate::store::AppModels::has_credentials(&m.provider, cx));
+        let none_available = !connected && self.model_choices(cx).is_empty();
+        if start
+            && none_available
+            && !self.draft_without_model
+            && self.composer.read(cx).as_str().is_empty()
+            && self.attachments.is_empty()
+            && self.picker.is_none()
+            && self.run_error.is_none()
+            && self.info.is_none()
+            && !self.plan.is_enabled()
+        {
+            return self.render_provider_setup(cx);
+        }
         // The session's model may belong to a provider without a key.
         let model_label = match &model {
-            Some(model) if crate::store::AppModels::has_credentials(&model.provider, cx) => {
-                model_display_name(&model.qualified_id()).to_owned()
+            Some(model) if connected => {
+                if model.name.is_empty() {
+                    model_display_name(&model.qualified_id()).to_owned()
+                } else {
+                    model.name.clone()
+                }
             }
             _ if none_available => "No available models".to_owned(),
-            Some(model) => format!("{} · no key", model_display_name(&model.qualified_id())),
+            Some(model) => format!(
+                "{} · disconnected",
+                model_display_name(&model.qualified_id())
+            ),
             None => "Choose a model".to_owned(),
         };
 
@@ -2344,6 +2367,18 @@ impl ConversationView {
                 })
                 .child(
                     ghost_button_with_color(button_id, label, color, cx)
+                        .debug_selector(move || button_id.into())
+                        .when(picker == Picker::Model, |button| {
+                            button.max_w(px(230.)).tooltip(crate::ui::tooltip(
+                                model
+                                    .as_ref()
+                                    .map(|m| m.qualified_id())
+                                    .unwrap_or_else(|| "Choose a model".into()),
+                            ))
+                        })
+                        .when(picker == Picker::Thinking, |button| {
+                            button.tooltip(crate::ui::tooltip("Thinking level"))
+                        })
                         .group(button_id)
                         .flex()
                         .items_center()
@@ -2579,9 +2614,14 @@ impl ConversationView {
             ))
             .flex()
             .flex_col()
-            .rounded(px(COMPOSER_CARD_RADIUS))
+            .debug_selector(|| "composer-card".into())
+            .rounded(px(if start { 13. } else { COMPOSER_CARD_RADIUS }))
             .border_1()
-            .border_color(colors.border)
+            .border_color(if self.composer_focus(cx).is_focused(window) {
+                gpui::Hsla::from(colors.accent).opacity(0.52)
+            } else {
+                colors.border.into()
+            })
             .bg(colors.surface)
             .when(!self.attachments.is_empty(), |this| {
                 this.child(div().flex().flex_wrap().gap_1p5().px_3().pt_2().children(
@@ -2626,8 +2666,10 @@ impl ConversationView {
                         "Describe what to plan…"
                     } else if self.running {
                         "Queue a message… (sent after the current step)"
+                    } else if start {
+                        "Describe a task or ask a question…"
                     } else {
-                        "Message ZP… (/ commands, $ skills, @ files, ! shell)"
+                        "Message ZP…"
                     })
                     .placeholder_color(gpui::Hsla::from(colors.text_muted))
                     .caret_color(gpui::Hsla::from(colors.text))
@@ -2640,7 +2682,7 @@ impl ConversationView {
                         width if width > 0.0 => this.w(px(width)),
                         _ => this.w_full(),
                     })
-                    .min_h(px(44.))
+                    .min_h(px(if start { 72. } else { 44. }))
                     .max_h(px(220.))
                     .overflow_y_scroll()
                     .px_3()
@@ -2660,7 +2702,11 @@ impl ConversationView {
                     .when(model.as_ref().is_some_and(|m| m.reasoning), |this| {
                         this.child(picker_button(
                             Picker::Thinking,
-                            format!("thinking {thinking}"),
+                            {
+                                let mut label = thinking.as_str().to_owned();
+                                label[..1].make_ascii_uppercase();
+                                label
+                            },
                             cx,
                         ))
                     })
@@ -2679,6 +2725,9 @@ impl ConversationView {
                             .items_center()
                             .child(
                                 div()
+                                    .when(self.composer_input_width.get() < 620., |hint| {
+                                        hint.hidden()
+                                    })
                                     .mr_2()
                                     .text_size(px(11.))
                                     .text_color(colors.text_muted)
@@ -2705,66 +2754,166 @@ impl ConversationView {
                             .child(action),
                     ),
             );
-        self.floating_composer(notes, input, cx)
+        let composer = centered(div().flex().flex_col().gap_1().child(notes).child(input));
+        if !start {
+            return self.floating_composer(composer, cx);
+        }
+        const START_WIDTH: f32 = 730.;
+        // Equal flexible regions keep the input still when hints disappear or a menu opens.
+        let space = || {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .overflow_hidden()
+        };
+        let top = space().w_full().max_w(px(START_WIDTH)).px_4().justify_end();
+        let top = if let Some(menu) = self.render_completion(cx) {
+            top.child(menu)
+        } else {
+            top.child(
+                div()
+                    .debug_selector(|| "new-chat-heading".into())
+                    .text_size(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_center()
+                    .mb_4()
+                    .child("What would you like to work on?"),
+            )
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(top)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(START_WIDTH))
+                    .pb_3()
+                    .flex_shrink_0()
+                    .child(composer),
+            )
+            .child(space().w_full().when(
+                self.composer.read(cx).as_str().is_empty() && !self.plan.is_enabled(),
+                |s| s.child(self.render_starters(cx)),
+            ))
+            .into_any_element()
     }
 
-    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_starters(&self, cx: &mut Context<Self>) -> Div {
         let colors = cx.theme().colors.clone();
-        let no_keys = self.coding.is_some()
-            && cx
-                .try_global::<crate::store::AppModels>()
-                .is_some_and(|app| app.models.available_providers().is_empty());
+        let shortcuts = [
+            ("@", "Files"),
+            ("/", "Commands"),
+            ("$", "Skills"),
+            ("!", "Shell"),
+        ];
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .px_2()
+            .pt_1()
+            .text_size(px(12.))
+            .text_color(colors.text_muted)
+            .children(shortcuts.into_iter().map(|(key, label)| {
+                div()
+                    .id(label)
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label(label)
+                    .debug_selector(move || format!("starter-{label}"))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .px_1p5()
+                    .py_1()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(colors.surface_hover).text_color(colors.text))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(21.))
+                            .bg(colors.surface)
+                            .border_1()
+                            .border_color(colors.border)
+                            .rounded(px(5.))
+                            .text_color(colors.text)
+                            .child(key),
+                    )
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.composer.read(cx).as_str().is_empty() {
+                            this.set_draft(key, cx);
+                        }
+                        this.focus_composer(window, cx);
+                    }))
+            }))
+    }
+
+    fn render_provider_setup(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors.clone();
         div()
             .size_full()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_1()
-            .px_6()
+            .gap_2()
+            .px_4()
+            .text_center()
+            .key_context("ProviderSetup")
+            .track_focus(&self.composer_focus(cx))
+            .on_action(cx.listener(|this, _: &crate::actions::AddProvider, _, cx| {
+                this.add_api_key(None, cx)
+            }))
             .child(
                 div()
-                    .text_size(px(22.))
+                    .text_size(px(24.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(zp_core::project::project_name(&self.root)),
+                    .mb_3()
+                    .child("Connect a model to get started"),
             )
             .child(
                 div()
-                    .max_w_full()
-                    .truncate()
                     .text_color(colors.text_muted)
-                    .child(zp_core::project::tilde_path(&self.root)),
+                    .child("Use a hosted provider or a local ACP agent like agy."),
             )
-            .when(no_keys, |this| {
-                this.child(
-                    div()
-                        .mt_4()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_1()
-                        .text_color(colors.text_muted)
-                        .child("No model provider has an API key yet. Pick a model below and add its key, or")
-                        .child(
-                            div()
-                                .id("empty-add-key")
-                                .cursor_pointer()
-                                .text_color(colors.accent)
-                                .hover(|s| s.text_color(colors.text))
-                                .child("open Settings → Providers")
-                                .on_click(cx.listener(|this, _, _, cx| this.add_api_key(None, cx))),
-                        ),
-                )
-            })
-            .when_some(self.unavailable.clone(), |this, reason| {
-                this.child(
-                    div()
-                        .mt_4()
-                        .max_w(px(520.))
-                        .text_color(colors.warning)
-                        .child(reason),
-                )
-            })
+            .child(
+                div()
+                    .id("add-provider")
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label("Add provider")
+                    .debug_selector(|| "setup-provider".into())
+                    .mt_4()
+                    .px_4()
+                    .py_2()
+                    .bg(colors.accent)
+                    .text_color(colors.accent_text)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.88))
+                    .rounded(px(7.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Add provider…")
+                    .on_click(cx.listener(|this, _, _, cx| this.add_api_key(None, cx))),
+            )
+            .child(
+                ghost_button("start-draft", "Write a draft", cx)
+                    .debug_selector(|| "start-draft".into())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.draft_without_model = true;
+                        this.focus_composer(window, cx);
+                        cx.notify();
+                    })),
+            )
             .into_any_element()
     }
 }
@@ -2896,8 +3045,23 @@ impl Render for ConversationView {
             self.display = display;
             self.list_state.remeasure();
         }
+        let start = self.transcript.is_empty() && !self.is_busy() && self.local_shell.is_none();
         let transcript = if self.transcript.is_empty() {
-            self.render_empty(cx)
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_6()
+                .when_some(self.unavailable.clone(), |s, reason| {
+                    s.child(
+                        div()
+                            .max_w(px(520.))
+                            .text_color(cx.theme().colors.warning)
+                            .child(reason),
+                    )
+                })
+                .into_any_element()
         } else {
             list(
                 self.list_state.clone(),
@@ -3001,7 +3165,7 @@ impl Render for ConversationView {
                             .pt_2()
                             .child(transcript),
                     )
-                    .child(self.render_composer(cx))
+                    .child(self.render_composer(start, window, cx))
                     .when(self.tree_open, |this| this.child(self.render_tree(cx)))
                     .children(self.review_model_picker.clone()),
             )
@@ -3022,12 +3186,7 @@ impl ConversationView {
     /// a fade above it). Its height is measured so the transcript can end with a spacer
     /// of the same height: nothing is hidden behind it, and the transcript keeps its size
     /// when the composer grows. The completion menu floats above it without taking space.
-    fn floating_composer(
-        &self,
-        notes: gpui::Div,
-        input: gpui::Div,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn floating_composer(&self, composer: Div, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let solid = gpui::Hsla::from(colors.background);
         let clear = solid.opacity(0.);
@@ -3072,9 +3231,7 @@ impl ConversationView {
                     )),
             )
             .child(measure)
-            .child(centered(
-                div().flex().flex_col().gap_1().child(notes).child(input),
-            ))
+            .child(composer)
             .when_some(self.render_completion(cx), |this, menu| {
                 this.child(
                     div()
@@ -3096,6 +3253,7 @@ impl ConversationView {
         Some(
             div()
                 .id("completion")
+                .debug_selector(|| "completion-menu".into())
                 .flex()
                 .flex_col()
                 .p_1()
@@ -3103,6 +3261,8 @@ impl ConversationView {
                 .border_1()
                 .border_color(colors.border)
                 .bg(colors.surface)
+                .w_full()
+                .min_h_0()
                 .max_h(px(280.))
                 .overflow_y_scroll()
                 .track_scroll(&self.completion_scroll)

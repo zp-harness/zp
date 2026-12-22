@@ -167,6 +167,25 @@ fn shows_welcome_without_previous_windows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn welcome_opens_selected_recent_project(cx: &mut TestAppContext) {
+    let (_first, first) = project_dir();
+    let (_second, second) = project_dir();
+    let mut state = AppState::default();
+    state.touch_recent(&first);
+    state.touch_recent(&second);
+    let data = setup(cx, Some(state));
+    let welcome = open_welcome_sync(cx).unwrap();
+    cx.simulate_keystrokes(welcome.into(), "down up down enter");
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| Workspaces::project_window(&first, cx))
+            .is_some()
+    );
+    assert_eq!(cx.update(|cx| Workspaces::welcome_count(cx)), 0);
+    assert_eq!(saved_state(cx, &data).recent_projects[0].path, first);
+}
+
+#[gpui::test]
 fn open_folder_from_welcome_replaces_it(cx: &mut TestAppContext) {
     let data = setup(cx, None);
     let (_dir, project) = project_dir();
@@ -339,7 +358,12 @@ fn status_button_and_keyboard_toggle_panels_and_persist_layout(cx: &mut TestAppC
             .update(cx, |view, _, _| view.layout().clone())
             .unwrap()
     };
-    assert!(layout(cx).sidebar_visible && !layout(cx).right_panel_visible);
+    assert!(!layout(cx).sidebar_visible && !layout(cx).right_panel_visible);
+    assert!(layout(cx).auto_sidebar);
+    cx.simulate_keystrokes(window.into(), "secondary-b");
+    cx.run_until_parked();
+    assert!(layout(cx).sidebar_visible);
+    assert!(!saved_state(cx, &data).project(&project).layout.auto_sidebar);
 
     let click_sessions = |cx: &mut TestAppContext| {
         let mut visual = VisualTestContext::from_window(window.into(), cx);
@@ -394,6 +418,7 @@ fn panels_resize_by_dragging_their_border(cx: &mut TestAppContext) {
     let (_dir, project) = project_dir();
     let window = open_project_sync(cx, &project, None).unwrap();
     cx.run_until_parked();
+    cx.dispatch_action(window.into(), crate::actions::ToggleSidebar);
     cx.dispatch_action(window.into(), crate::actions::ToggleRightPanel);
     cx.run_until_parked();
     let (sidebar, right, width) = window

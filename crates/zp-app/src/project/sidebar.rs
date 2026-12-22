@@ -29,10 +29,10 @@ pub enum SessionGroup {
 impl SessionGroup {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Today => "TODAY",
-            Self::Yesterday => "YESTERDAY",
-            Self::LastWeek => "LAST 7 DAYS",
-            Self::Older => "OLDER",
+            Self::Today => "Today",
+            Self::Yesterday => "Yesterday",
+            Self::LastWeek => "Last 7 days",
+            Self::Older => "Older",
         }
     }
 }
@@ -109,6 +109,9 @@ impl ProjectWindow {
         self.sidebar.load_task = Some(cx.spawn(async move |this, cx| {
             let result = listing.await;
             let _ = this.update(cx, |this, cx| {
+                if this.layout.auto_sidebar {
+                    this.layout.sidebar_visible = !matches!(&result,Ok(list) if list.is_empty());
+                }
                 this.sidebar.sessions = match result {
                     Ok(sessions) => {
                         SessionList::Loaded(sessions.into_iter().map(Rc::new).collect())
@@ -385,10 +388,16 @@ impl ProjectWindow {
             self.active_conversation()
                 .and_then(|c| c.read(cx).session_file())
         });
-        let open: Vec<PathBuf> = self
+        let open: Vec<_> = self
             .tabs
             .iter()
-            .filter_map(|tab| tab.conversation.read(cx).session_file())
+            .enumerate()
+            .filter_map(|(index, tab)| {
+                tab.conversation
+                    .read(cx)
+                    .session_file()
+                    .map(|path| (index, path))
+            })
             .collect();
         let searching = !self.sidebar.search.read(cx).as_str().trim().is_empty();
 
@@ -426,13 +435,14 @@ impl ProjectWindow {
                                     .px_1p5()
                                     .pt_2()
                                     .pb_0p5()
-                                    .text_size(px(10.))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(colors.text_muted)
                                     .child(group.label()),
                             );
                         }
                         let is_highlighted = highlighted.as_deref() == Some(info.path.as_path());
-                        let is_open = open.contains(&info.path);
+                        let open_tab = open.iter().find(|(_, path)| path == &info.path);
                         let path = info.path.clone();
                         let menu_info = info.clone();
                         list = list.child(
@@ -445,7 +455,9 @@ impl ProjectWindow {
                                 .py_1()
                                 .rounded(radius)
                                 .cursor_pointer()
-                                .when(is_highlighted, |this| this.bg(colors.surface_hover))
+                                .when(is_highlighted, |this| {
+                                    this.bg(gpui::Hsla::from(colors.accent).opacity(0.13))
+                                })
                                 .hover(|style| style.bg(colors.surface_hover))
                                 .on_click(cx.listener(move |this, event, window, cx| {
                                     this.on_session_click(path.clone(), event, window, cx)
@@ -468,12 +480,17 @@ impl ProjectWindow {
                                                 .truncate()
                                                 .child(info.title().to_owned()),
                                         )
-                                        .when(is_open, |this| {
+                                        .when_some(open_tab, |this, (index, _)| {
                                             this.child(
-                                                div()
-                                                    .text_size(px(9.))
-                                                    .text_color(colors.accent)
-                                                    .child("●"),
+                                                self.render_tab_status(*index, cx).unwrap_or_else(
+                                                    || {
+                                                        div()
+                                                            .size(px(6.))
+                                                            .rounded_full()
+                                                            .bg(colors.accent)
+                                                            .into_any_element()
+                                                    },
+                                                ),
                                             )
                                         }),
                                 )

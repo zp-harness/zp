@@ -2,11 +2,10 @@
 //! several can run at once (background tabs keep running).
 
 use std::path::Path;
-use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Context, Entity, IntoElement, MouseButton,
-    PromptLevel, Render, SharedString, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, IntoElement, MouseButton, PromptLevel, Render, SharedString,
+    Subscription, Window, div, prelude::*, px,
 };
 use zp_core::app_state::TabState;
 use zp_core::panes::{PaneId, PaneNode, SplitDirection};
@@ -868,31 +867,45 @@ impl ProjectWindow {
         }
     }
 
-    fn render_tab_status(&self, index: usize, cx: &App) -> Option<AnyElement> {
+    pub(super) fn render_tab_status(&self, index: usize, cx: &App) -> Option<AnyElement> {
         let colors = &cx.theme().colors;
         let tab = &self.tabs[index];
         let view = tab.conversation.read(cx);
-        let dot = |color| div().size(px(7.)).rounded_full().bg(color).flex_shrink_0();
-        if view.needs_attention() {
-            // Waiting for an approval: the most urgent state.
-            Some(dot(colors.warning).into_any_element())
+        let (icon, color, label) = if view.needs_attention() {
+            (super::ICON_CLOCK, colors.warning, "Waiting for input")
         } else if view.is_running() || view.is_compacting() {
-            Some(
-                dot(colors.accent)
-                    .with_animation(
-                        ("tab-running", index),
-                        Animation::new(Duration::from_millis(1200)).repeat(),
-                        |dot, t| dot.opacity(0.35 + 0.65 * (t * std::f32::consts::PI).sin()),
-                    )
-                    .into_any_element(),
+            (
+                super::ICON_STATUS_ACTIVITY,
+                colors.accent,
+                if view.is_compacting() {
+                    "Compacting"
+                } else {
+                    "Running"
+                },
             )
         } else if view.has_failed() {
-            Some(dot(colors.error).into_any_element())
+            (super::ICON_STATUS_ALERT, colors.error, "Failed")
         } else if tab.unread {
-            Some(dot(colors.accent).into_any_element())
+            return Some(
+                div()
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(colors.accent)
+                    .flex_shrink_0()
+                    .into_any_element(),
+            );
         } else {
-            None
-        }
+            return None;
+        };
+        Some(
+            div()
+                .id("tab-status")
+                .flex()
+                .flex_shrink_0()
+                .tooltip(crate::ui::tooltip(label))
+                .child(gpui::svg().data(icon).size(px(13.)).text_color(color))
+                .into_any_element(),
+        )
     }
 
     /// The tab bar of `pane`.

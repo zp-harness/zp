@@ -241,17 +241,6 @@ pub fn checkbox(id: &'static str, label: &str, checked: bool, cx: &App) -> State
         .child(label.to_owned())
 }
 
-/// An uppercase section caption.
-pub fn section_header(label: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .px_3()
-        .pt_3()
-        .pb_1()
-        .text_size(px(11.))
-        .text_color(cx.theme().colors.text_muted)
-        .child(label.into())
-}
-
 /// A plain text tooltip.
 pub struct TextTooltip(SharedString);
 

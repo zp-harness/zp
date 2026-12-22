@@ -60,6 +60,10 @@ pub struct WindowGeometry {
 pub struct PanelLayout {
     /// Whether the sessions sidebar is shown (docked per `Settings::panels`).
     pub sidebar_visible: bool,
+    /// Follow the session list until the user toggles the sidebar. Older saved
+    /// layouts have no such flag and retain their explicit visibility.
+    #[serde(default)]
+    pub auto_sidebar: bool,
     /// Sidebar width in pixels.
     pub sidebar_width: f32,
     /// Whether the changes panel is shown (docked per `Settings::panels`).
@@ -80,6 +84,7 @@ impl Default for PanelLayout {
     fn default() -> Self {
         Self {
             sidebar_visible: true,
+            auto_sidebar: true,
             sidebar_width: 240.0,
             right_panel_visible: false,
             right_panel_width: 320.0,
@@ -250,6 +255,17 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_layouts_preserve_sidebar_visibility() {
+        for visible in [true, false] {
+            let layout: PanelLayout =
+                serde_json::from_value(serde_json::json!({"sidebarVisible":visible})).unwrap();
+            assert_eq!(layout.sidebar_visible, visible);
+            assert!(!layout.auto_sidebar);
+        }
+        assert!(PanelLayout::default().auto_sidebar);
+    }
 
     #[test]
     fn recent_and_open_projects() {

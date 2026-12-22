@@ -531,6 +531,52 @@ fn closing_a_running_tab_asks_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn new_chat_shortcuts_edit_a_draft_then_dock_after_sending(cx: &mut TestAppContext) {
+    let faux = FauxProvider::default();
+    faux.push(FauxResponse::text("Done"));
+    let _data = setup_models(cx, &[&faux], false);
+    let (_dir, project) = project_dir();
+    let window = open(cx, &project);
+    let conversation = active(window, cx);
+    let bounds = |id: &'static str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window.into(), cx).debug_bounds(id)
+    };
+    let start = bounds("composer-card", cx).unwrap();
+    assert!(bounds("new-chat-heading", cx).is_some());
+    assert!(bounds("status-context", cx).is_none());
+    for (label, key) in [
+        ("starter-Commands", "/"),
+        ("starter-Skills", "$"),
+        ("starter-Files", "@"),
+        ("starter-Shell", "!"),
+    ] {
+        let button = bounds(label, cx).unwrap();
+        VisualTestContext::from_window(window.into(), cx)
+            .simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(conversation.read_with(cx, |view, cx| view.draft(cx)), key);
+        assert!(conversation.read_with(cx, |view, _| view.is_empty() && !view.is_running()));
+        assert!(bounds(label, cx).is_none());
+        if key == "/" {
+            let menu = bounds("completion-menu", cx).unwrap();
+            assert!(
+                menu.origin.y >= bounds("tab-0", cx).unwrap().bottom()
+                    && menu.bottom() <= start.origin.y
+            );
+            assert_eq!(bounds("composer-card", cx).unwrap(), start);
+        }
+        conversation.update(cx, |view, cx| view.set_draft("", cx));
+        cx.run_until_parked();
+    }
+    cx.simulate_input(window.into(), "Hello");
+    cx.simulate_keystrokes(window.into(), "enter");
+    idle(&conversation, 2, cx);
+    assert!(bounds("new-chat-heading", cx).is_none());
+    assert!(bounds("composer-card", cx).unwrap().origin.y > start.origin.y);
+    assert!(bounds("status-context", cx).is_some());
+}
+
+#[gpui::test]
 fn sidebar_shows_a_new_session_while_its_first_run_is_pending(cx: &mut TestAppContext) {
     let faux = FauxProvider::default();
     faux.push(FauxResponse::tool_call(
@@ -930,6 +976,26 @@ fn names_new_sessions_with_a_model(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn new_chat_setup_opens_provider_chooser(cx: &mut TestAppContext) {
+    use crate::settings::{Page, ProviderDialog};
+    let _data = setup_models(cx, &[], false);
+    let (_dir, project) = project_dir();
+    let window = open(cx, &project);
+    cx.simulate_keystrokes(window.into(), "enter");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+    let settings = crate::tests::open_settings_sync(cx, Page::Providers).unwrap();
+    assert!(
+        settings
+            .update(cx, |view, _, _| matches!(
+                view.dialog(),
+                Some(ProviderDialog::Choose { .. })
+            ))
+            .unwrap()
+    );
+}
+
+#[gpui::test]
 fn conversations_open_without_any_api_key(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let _data = setup(cx, None);
@@ -949,8 +1015,14 @@ fn conversations_open_without_any_api_key(cx: &mut TestAppContext) {
     });
     assert_eq!((model, choices), (None, 0));
 
+    // The setup screen still allows writing a local draft before connecting.
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    assert!(visual.debug_bounds("setup-provider").is_some());
+    let draft_button = visual.debug_bounds("start-draft").unwrap();
+    visual.simulate_click(draft_button.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_input(window.into(), "hello");
     // Sending keeps the draft and asks for a model; no request is made.
-    conversation.update(cx, |view, cx| view.set_draft("hello", cx));
     cx.dispatch_action(window.into(), SendMessage);
     cx.run_until_parked();
     let (needs_model, needs_key, draft, running) = conversation.read_with(cx, |view, cx| {

@@ -270,6 +270,8 @@ pub struct ConversationView {
     continue_queued: bool,
     /// Measured height of the floating composer.
     composer_height: Rc<std::cell::Cell<f32>>,
+    /// The user chose to compose before connecting a provider.
+    draft_without_model: bool,
     /// Measured width of the composer's text field.
     composer_input_width: Rc<std::cell::Cell<f32>>,
     /// The row whose text was just copied (shows a check mark briefly).
@@ -432,6 +434,7 @@ impl ConversationView {
             send_next: None,
             continue_queued: false,
             composer_height: Rc::default(),
+            draft_without_model: false,
             composer_input_width: Rc::default(),
             copied_row: None,
             response_timer: ResponseTimer::default(),
