@@ -322,7 +322,9 @@ impl ProjectWindow {
         let open = self.layout.terminal_visible;
         div()
             .id("toggle-terminal")
-            .size(px(20.))
+            .px_2()
+            .py_1()
+            .gap_1p5()
             .flex()
             .items_center()
             .justify_center()
@@ -335,6 +337,7 @@ impl ProjectWindow {
             } else {
                 colors.text_muted
             }))
+            .child("Terminal")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))
     }
 

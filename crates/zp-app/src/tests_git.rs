@@ -1,4 +1,4 @@
-//! The Git view: staging with checkboxes, commits, push, undoing a pushed commit,
+//! The Git view: staging files, commits, push, undoing a pushed commit,
 //! committing everything, history diffs, branches and discarding — against a real
 //! repository with a local remote.
 
@@ -92,8 +92,14 @@ fn visible_git_panel_refreshes_after_external_file_changes(cx: &mut TestAppConte
         panel.read_with(cx, |panel, _| panel.status().is_none()),
         "hidden Git panel does not load status until shown"
     );
-    click(window, "status-changes", cx);
+    // The title bar must work even before the initial status read.
+    click(window, "git-branch", cx);
     settle(&panel, cx, |s| s.files.is_empty());
+    wait_until(cx, |cx| {
+        panel.read_with(cx, |panel, _| panel.picker_branches().is_some())
+    });
+    cx.simulate_keystrokes(window.into(), "escape");
+    assert!(panel.read_with(cx, |panel, _| panel.picker_branches().is_none()));
 
     // Ignored build output stays ignored; worktree edits refresh.
     std::fs::create_dir_all(project.join("target/debug")).unwrap();
@@ -268,7 +274,7 @@ fn stage_commit_push_uncommit_history_branches_and_discard(cx: &mut TestAppConte
         assert_eq!(panel.suggested_message(), "Update main.rs");
     });
 
-    // The checkbox stages one file; the suggestion follows what is staged.
+    // The plus button stages one file; the suggestion follows what is staged.
     click(window, "git-unstaged-check-0", cx);
     settle(&panel, cx, |s| s.staged().count() == 1);
     assert_eq!(staged(&panel, cx), ["main.rs"]);

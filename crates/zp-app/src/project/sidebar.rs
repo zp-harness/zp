@@ -15,7 +15,7 @@ use super::{ProjectWindow, RenameTarget, session_delete_dialog, session_manager}
 use crate::context_menu::ContextMenu;
 use crate::store::{AppPaths, AppStore, FileTrash};
 use crate::theme::ActiveTheme;
-use crate::ui::{CUSTOM_TITLE_BAR, relative_time};
+use crate::ui::{icon_button, relative_time, tooltip};
 
 /// The date group of a session in the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -375,11 +375,7 @@ impl ProjectWindow {
         cx.notify();
     }
 
-    pub(crate) fn render_sidebar(
-        &self,
-        side: zp_core::settings::PanelSide,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    pub(crate) fn render_sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let radius = cx.theme().metrics.radius;
         let now_ms = zp_ai::now_ms();
@@ -422,7 +418,7 @@ impl ProjectWindow {
                         .size_full()
                         .flex()
                         .flex_col()
-                        .px_1p5()
+                        .px_2()
                         .pb_2()
                         .overflow_y_scroll();
                     let mut last_group = None;
@@ -432,9 +428,9 @@ impl ProjectWindow {
                             last_group = Some(group);
                             list = list.child(
                                 div()
-                                    .px_1p5()
-                                    .pt_2()
-                                    .pb_0p5()
+                                    .px_2()
+                                    .pt_4()
+                                    .pb_1()
                                     .text_size(px(11.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(colors.text_muted)
@@ -445,14 +441,32 @@ impl ProjectWindow {
                         let open_tab = open.iter().find(|(_, path)| path == &info.path);
                         let path = info.path.clone();
                         let menu_info = info.clone();
+                        let time = relative_time(info.modified, now_ms);
+                        let age = match now_ms.saturating_sub(info.modified) / 60_000 {
+                            ..=0 => "now".to_owned(),
+                            m @ 1..60 => format!("{m}m"),
+                            m @ 60..1440 => format!("{}h", m / 60),
+                            m => format!("{}d", m / 1440),
+                        };
+                        let status =
+                            open_tab.and_then(|(index, _)| self.render_tab_status(*index, cx));
                         list = list.child(
                             div()
                                 .id(("session", index))
                                 .debug_selector(move || format!("sidebar-session-{index}"))
                                 .flex()
-                                .flex_col()
-                                .px_1p5()
-                                .py_1()
+                                .h(px(37.))
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .text_size(px(13.))
+                                .tooltip(tooltip(format!(
+                                    "{} · {} · {} messages",
+                                    info.title(),
+                                    time,
+                                    info.message_count
+                                )))
                                 .rounded(radius)
                                 .cursor_pointer()
                                 .when(is_highlighted, |this| {
@@ -470,39 +484,39 @@ impl ProjectWindow {
                                 )
                                 .child(
                                     div()
+                                        .size(px(15.))
+                                        .flex_shrink_0()
                                         .flex()
                                         .items_center()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .child(info.title().to_owned()),
-                                        )
-                                        .when_some(open_tab, |this, (index, _)| {
-                                            this.child(
-                                                self.render_tab_status(*index, cx).unwrap_or_else(
-                                                    || {
-                                                        div()
-                                                            .size(px(6.))
-                                                            .rounded_full()
-                                                            .bg(colors.accent)
-                                                            .into_any_element()
-                                                    },
-                                                ),
-                                            )
-                                        }),
+                                        .justify_center()
+                                        .child(status.unwrap_or_else(|| {
+                                            gpui::svg()
+                                                .data(include_bytes!(
+                                                    "../../../../assets/icons/message.svg"
+                                                ))
+                                                .size(px(14.))
+                                                .text_color(if is_highlighted {
+                                                    colors.accent
+                                                } else {
+                                                    colors.text_muted
+                                                })
+                                                .into_any_element()
+                                        })),
                                 )
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .when(is_highlighted, |s| s.font_weight(FontWeight::MEDIUM))
+                                        .child(info.title().to_owned()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
                                         .text_size(px(11.))
                                         .text_color(colors.text_muted)
-                                        .child(format!(
-                                            "{} · {} messages",
-                                            relative_time(info.modified, now_ms),
-                                            info.message_count
-                                        )),
+                                        .child(age),
                                 ),
                         );
                     }
@@ -513,71 +527,69 @@ impl ProjectWindow {
 
         div()
             .id("sidebar")
-            .w(px(self.layout.sidebar_width))
+            .w(px(width))
             .h_full()
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .bg(colors.surface)
-            .map(|this| match side {
-                zp_core::settings::PanelSide::Left => this.border_r_1(),
-                zp_core::settings::PanelSide::Right => this.border_l_1(),
-            })
-            .border_color(colors.border)
-            // The custom title row already shows the project name.
-            .when(!CUSTOM_TITLE_BAR, |this| {
-                this.child(
-                    div()
-                        .px_3()
-                        .pt_3()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(self.name.clone()),
-                )
-            })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px_3()
-                    .pt_3()
-                    .pb_1()
-                    .text_size(px(11.))
-                    .text_color(colors.text_muted)
-                    .child("SESSIONS")
+                    .pl_4()
+                    .pr_3()
+                    .pt_1()
+                    .pb_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Sessions"))
                     .child(
-                        div()
-                            .id("sidebar-new-chat")
-                            .px_1()
-                            .rounded(px(3.))
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(colors.text).bg(colors.surface_hover))
-                            .child("+")
-                            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
+                        icon_button(
+                            "sidebar-new-chat",
+                            include_bytes!("../../../../assets/icons/compose.svg"),
+                            "New chat",
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
                     ),
             )
             .child(
-                div().px_3().pb_1().key_context("SessionSearch").child(
-                    text_input("session-search")
-                        .state(self.sidebar.search.downgrade())
-                        .placeholder("Search sessions…")
-                        .placeholder_color(gpui::Hsla::from(colors.text_muted))
-                        .caret_color(gpui::Hsla::from(colors.text))
-                        .w_full()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(if searching {
-                            colors.accent
-                        } else {
-                            colors.border
-                        })
-                        .bg(colors.background)
-                        .text_size(px(12.))
-                        .whitespace_nowrap(),
-                ),
+                div()
+                    .mx_3()
+                    .mb_1()
+                    .px_2()
+                    .h(px(33.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(if searching {
+                        colors.accent
+                    } else {
+                        colors.code_background
+                    })
+                    .bg(colors.code_background)
+                    .key_context("SessionSearch")
+                    .child(
+                        gpui::svg()
+                            .data(include_bytes!("../../../../assets/icons/search.svg"))
+                            .size(px(14.))
+                            .text_color(colors.text_muted),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            text_input("session-search")
+                                .state(self.sidebar.search.downgrade())
+                                .placeholder("Search sessions")
+                                .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                                .caret_color(gpui::Hsla::from(colors.text))
+                                .w_full()
+                                .py_1()
+                                .text_size(px(12.5))
+                                .whitespace_nowrap(),
+                        ),
+                    ),
             )
             .child(div().flex_1().min_h_0().child(body))
     }

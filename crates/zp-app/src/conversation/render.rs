@@ -261,12 +261,11 @@ pub(super) fn ghost_button(
     label: impl Into<SharedString>,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
-    ghost_button_with_color(element_id, label, None, cx)
+    ghost_button_base(element_id, None, cx).child(div().min_w_0().truncate().child(label.into()))
 }
 
-fn ghost_button_with_color(
+fn ghost_button_base(
     element_id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
     color: Option<Rgba>,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
@@ -283,7 +282,6 @@ fn ghost_button_with_color(
             s.bg(colors.surface_hover)
                 .text_color(color.unwrap_or(colors.text))
         })
-        .child(div().min_w_0().truncate().child(label.into()))
 }
 
 impl ConversationView {
@@ -2303,7 +2301,7 @@ impl ConversationView {
         )
     }
 
-    fn render_composer(&self, start: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_composer(&self, start: bool, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         if self.coding.is_none() {
             return div().into_any_element();
@@ -2366,7 +2364,17 @@ impl ConversationView {
                     })
                 })
                 .child(
-                    ghost_button_with_color(button_id, label, color, cx)
+                    ghost_button_base(button_id, color, cx)
+                        .when(picker == Picker::Permissions, |button| {
+                            button.child(
+                                svg()
+                                    .data(include_bytes!("../../../../assets/icons/shield.svg"))
+                                    .size(px(13.))
+                                    .flex_shrink_0()
+                                    .text_color(color.unwrap_or(colors.text_muted)),
+                            )
+                        })
+                        .child(div().min_w_0().truncate().child(label))
                         .debug_selector(move || button_id.into())
                         .when(picker == Picker::Model, |button| {
                             button.max_w(px(230.)).tooltip(crate::ui::tooltip(
@@ -2400,6 +2408,8 @@ impl ConversationView {
         };
 
         let is_shell = super::composer::shell_command(self.composer.read(cx).as_str()).is_some();
+        let empty =
+            self.composer.read(cx).as_str().trim().is_empty() && self.attachments.is_empty();
         let action = div()
             .flex()
             .items_center()
@@ -2418,19 +2428,44 @@ impl ConversationView {
                     div()
                         .id("send")
                         .debug_selector(|| "send-message".into())
-                        .px_3()
-                        .py_0p5()
-                        .rounded(px(4.))
-                        .text_size(px(12.))
-                        .bg(colors.accent)
-                        .text_color(colors.accent_text)
-                        .cursor_pointer()
-                        .child(if is_shell {
+                        .role(gpui::accesskit::Role::Button)
+                        .aria_label(if is_shell {
                             "Run"
                         } else if self.running {
                             "Queue"
                         } else {
                             "Send"
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(px(30.))
+                        .rounded(px(9.))
+                        .text_size(px(12.))
+                        .bg(colors.accent)
+                        .text_color(colors.accent_text)
+                        .cursor_pointer()
+                        .map(|button| {
+                            if is_shell || self.running {
+                                button.px_3().child(if is_shell { "Run" } else { "Queue" })
+                            } else {
+                                button
+                                    .w(px(30.))
+                                    .tooltip(crate::ui::tooltip("Send message"))
+                                    .when(empty, |s| s.bg(colors.surface_hover).cursor_default())
+                                    .child(
+                                        svg()
+                                            .data(include_bytes!(
+                                                "../../../../assets/icons/arrow-up.svg"
+                                            ))
+                                            .size(px(16.))
+                                            .text_color(if empty {
+                                                colors.text_muted
+                                            } else {
+                                                colors.accent_text
+                                            }),
+                                    )
+                            }
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.send(&crate::actions::SendMessage, window, cx)
@@ -2568,8 +2603,7 @@ impl ConversationView {
         let view = cx.entity().downgrade();
         let measure_input = canvas(
             move |bounds, _, cx| {
-                // Inside the 1px border.
-                let width = (f32::from(bounds.size.width) - 2.0).max(0.0);
+                let width = f32::from(bounds.size.width);
                 if (input_width.get() - width).abs() >= 0.5 {
                     input_width.set(width);
                     cx.defer(move |cx| {
@@ -2616,12 +2650,6 @@ impl ConversationView {
             .flex_col()
             .debug_selector(|| "composer-card".into())
             .rounded(px(if start { 13. } else { COMPOSER_CARD_RADIUS }))
-            .border_1()
-            .border_color(if self.composer_focus(cx).is_focused(window) {
-                gpui::Hsla::from(colors.accent).opacity(0.52)
-            } else {
-                colors.border.into()
-            })
             .bg(colors.surface)
             .when(!self.attachments.is_empty(), |this| {
                 this.child(div().flex().flex_wrap().gap_1p5().px_3().pt_2().children(
@@ -2723,9 +2751,11 @@ impl ConversationView {
                             .items_center()
                             .child(
                                 div()
-                                    .when(self.composer_input_width.get() < 620., |hint| {
-                                        hint.hidden()
-                                    })
+                                    .when(
+                                        (start && !self.running)
+                                            || self.composer_input_width.get() < 620.,
+                                        |hint| hint.hidden(),
+                                    )
                                     .mr_2()
                                     .text_size(px(11.))
                                     .text_color(colors.text_muted)
@@ -3105,7 +3135,7 @@ impl Render for ConversationView {
                             .pt_2()
                             .child(transcript),
                     )
-                    .child(self.render_composer(start, window, cx))
+                    .child(self.render_composer(start, cx))
                     .when(self.tree_open, |this| this.child(self.render_tree(cx)))
                     .children(self.review_model_picker.clone()),
             )

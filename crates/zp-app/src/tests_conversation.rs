@@ -545,7 +545,7 @@ fn new_chat_completions_keep_the_input_centered_until_sending(cx: &mut TestAppCo
     assert!(bounds("new-chat-heading", cx).is_some());
     assert!(bounds("status-context", cx).is_none());
     for key in ["/", "$", "@", "!"] {
-        cx.simulate_input(window.into(),key);
+        cx.simulate_input(window.into(), key);
         cx.run_until_parked();
         assert_eq!(conversation.read_with(cx, |view, cx| view.draft(cx)), key);
         assert!(conversation.read_with(cx, |view, _| view.is_empty() && !view.is_running()));

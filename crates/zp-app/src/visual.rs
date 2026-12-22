@@ -112,6 +112,14 @@ pub fn run(out: PathBuf) {
         models.set_provider(Arc::new(faux.clone()));
         AppModels::set(models, false, cx);
     });
+    if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("composer") {
+        composer_edges(&mut cx, &root, &out);
+        return;
+    }
+    if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("workspace") {
+        workspace(&mut cx, &data_dir_of(&data), &root, &out);
+        return;
+    }
     if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("home") {
         home(&mut cx, &root, &out);
         tabs_and_history(&mut cx, &data_dir_of(&data), &root, &out);
@@ -1059,6 +1067,139 @@ fn shift_timestamps(path: &std::path::Path, age_ms: i64) {
         })
         .collect();
     std::fs::write(path, lines.join("\n") + "\n").unwrap();
+}
+
+/// Exercise the empty state and the opaque floating composer over short and scrolling transcripts.
+fn composer_edges(cx: &mut VisualTestAppContext, root: &std::path::Path, out: &std::path::Path) {
+    use crate::theme::ActiveTheme;
+    use zp_core::settings::ThemeChoice;
+
+    let mut failures = Vec::new();
+    for (mode, theme) in [("dark", ThemeChoice::Dark), ("light", ThemeChoice::Light)] {
+        cx.update(|cx| {
+            crate::store::AppSettings::update(cx, |settings| settings.theme = Some(theme)).unwrap();
+        });
+        for (name, turns) in [("new", 0), ("short", 1), ("long", 16)] {
+            let project = root.join("workspace");
+            std::fs::create_dir_all(&project).unwrap();
+            let mut session = zp_session::Session::in_memory(&project);
+            for _ in 0..turns {
+                session
+                    .append_message(AgentMessage::user("How do I run the tests?"))
+                    .unwrap();
+                let mut reply = AssistantMessage::empty("faux", "faux", "faux-1");
+                reply.content.push(AssistantContent::Text(TextContent {
+                    text: "Run `cargo test` from the project root.".into(),
+                }));
+                session.append_message(reply.into()).unwrap();
+            }
+            let window = cx
+                .open_offscreen_window(size(px(720.), px(560.)), |window, cx| {
+                    cx.new(|cx| ProjectWindow::new_with_session(project, session, window, cx))
+                })
+                .unwrap();
+            for focus in ["focused", "blurred"] {
+                if focus == "blurred" {
+                    window.update(cx, |_, window, cx| window.blur(cx)).unwrap();
+                }
+                pump(cx, Duration::from_millis(140));
+                let scene = format!("{mode}-{name}-{focus}");
+                window
+                    .update(cx, |view, window, cx| {
+                        let input = view
+                            .active_conversation()
+                            .unwrap()
+                            .read(cx)
+                            .composer_focus(cx);
+                        assert_eq!(input.is_focused(window), focus == "focused", "{scene}");
+                        assert_eq!(cx.theme().is_dark, theme == ThemeChoice::Dark, "{scene}");
+                    })
+                    .unwrap();
+                let image = cx.capture_screenshot(window.into()).unwrap();
+                image.save(out.join(format!("{scene}.png"))).unwrap();
+
+                // Both panels are hidden. Sample just inside the four corners, then
+                // across the composer's left edge, away from text and the caret.
+                let scale = image.width() / 720;
+                let pixel = |x, y| image.get_pixel(x * scale, y * scale);
+                let top = crate::ui::WORKSPACE_BAR_HEIGHT as u32;
+                let bottom = 560 - crate::project::STATUS_BAR_HEIGHT as u32;
+                let workspace = pixel(2, 280);
+                for x in [9, 710] {
+                    for y in [top + 1, bottom - 2] {
+                        if pixel(x, y) != workspace {
+                            failures.push(format!("{scene}: square corner at {x},{y}"));
+                        }
+                    }
+                }
+                let y = if turns == 0 { 280 } else { bottom - 48 };
+                if pixel(24, y) != pixel(29, y) || pixel(23, y) == pixel(29, y) {
+                    failures.push(format!("{scene}: unexpected composer edge"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Title bar overflow, session ages, and Git actions with both panels open.
+fn workspace(
+    cx: &mut VisualTestAppContext,
+    data: &std::path::Path,
+    root: &std::path::Path,
+    out: &std::path::Path,
+) {
+    for (name, width, height) in [("workspace", 1492., 864.), ("workspace-small", 720., 480.)] {
+        let root = root.join(name).join("tmp");
+        std::fs::create_dir_all(root.join("c")).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["init", "-q", "-b", "master"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        for file in ["a.test", "b.test", "c/c.test"] {
+            std::fs::write(root.join(file), "example").unwrap();
+        }
+        let sessions = [
+            ("Testing the ask tool", 816),
+            ("Testing Session", 240),
+            ("Code Testing Basics", 1),
+            ("Try ask tool and bash", 672),
+        ]
+        .map(|(title, hours)| seed_session(data, &root, &[(title, "Done.")], hours * 3600000));
+        seed_session(
+            data,
+            &root,
+            &[("Browser automation guide", "Done.")],
+            243 * 3600000,
+        );
+        let window = cx
+            .open_offscreen_window(size(px(width), px(height)), |window, cx| {
+                cx.new(|cx| ProjectWindow::new(root.clone(), window, cx))
+            })
+            .unwrap();
+        let any = window.into();
+        cx.update_window(any, |_, window, cx| {
+            let view = window.root::<ProjectWindow>().flatten().unwrap();
+            view.update(cx, |view, cx| {
+                for session in sessions {
+                    view.open_session_file(&session, false, window, cx);
+                }
+                view.activate_tab(0, window, cx);
+                view.move_tab(0, 4, cx);
+            });
+        })
+        .unwrap();
+        cx.dispatch_action(any, crate::actions::ToggleRightPanel);
+        pump(cx, Duration::from_millis(700));
+        cx.capture_screenshot(any)
+            .unwrap()
+            .save(out.join(format!("{name}.png")))
+            .unwrap();
+    }
 }
 
 /// M6: several tabs with different states, grouped history, the session tree and the

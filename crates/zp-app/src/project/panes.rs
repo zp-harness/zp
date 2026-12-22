@@ -400,7 +400,10 @@ impl ProjectWindow {
             .flex()
             .flex_col()
             .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.focus_pane(pane, cx)))
-            .child(self.render_tab_bar(pane, cx))
+            // A single pane shares the window toolbar. Splits need local drop targets.
+            .when(matches!(self.panes, PaneNode::Split { .. }), |s| {
+                s.child(self.render_tab_bar(pane, cx))
+            })
             .child(
                 div()
                     .id(("pane-content", pane as usize))

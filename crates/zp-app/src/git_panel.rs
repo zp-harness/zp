@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, EventEmitter,
-    Focusable as _, FontWeight, IntoElement, Pixels, Point, PromptLevel, Render, Rgba,
-    SharedString, Subscription, Task, UniformListScrollHandle, Window, anchored, deferred, div,
-    prelude::*, px, svg, uniform_list,
+    Focusable as _, FontWeight, IntoElement, Pixels, Point, PromptLevel, Render, SharedString,
+    Subscription, Task, UniformListScrollHandle, Window, anchored, deferred, div, prelude::*, px,
+    svg, uniform_list,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage, TextChanged, text_area, text_input,
@@ -28,7 +28,6 @@ use crate::store::AppModels;
 use crate::theme::ActiveTheme;
 use crate::ui::tooltip;
 
-const ICON_BRANCH: &[u8] = include_bytes!("../../../assets/icons/git-branch.svg");
 const ICON_UNDO: &[u8] = include_bytes!("../../../assets/icons/undo-2.svg");
 const ICON_DISCARD: &[u8] = include_bytes!("../../../assets/icons/trash-2.svg");
 const ICON_CHEVRON: &[u8] = include_bytes!("../../../assets/icons/chevron-down.svg");
@@ -38,10 +37,10 @@ const ICON_MAXIMIZE: &[u8] = include_bytes!("../../../assets/icons/maximize-2.sv
 const ICON_MINIMIZE: &[u8] = include_bytes!("../../../assets/icons/minimize-2.svg");
 const ICON_COMMIT: &[u8] = include_bytes!("../../../assets/icons/git-commit-horizontal.svg");
 const ICON_ARROW_UP: &[u8] = include_bytes!("../../../assets/icons/arrow-up.svg");
-const ICON_CHECK: &[u8] = include_bytes!("../../../assets/icons/check.svg");
+
 const ICON_STAR: &[u8] = include_bytes!("../../../assets/icons/star.svg");
 /// Height of file and section rows.
-const ROW_HEIGHT: f32 = 26.;
+const ROW_HEIGHT: f32 = 32.;
 const ICON_ARROW_DOWN: &[u8] = include_bytes!("../../../assets/icons/arrow-down.svg");
 /// The remote button: an arrow icon with a commit count, and the action's name.
 type RemoteButton = (Option<(&'static [u8], usize)>, &'static str);
@@ -871,9 +870,8 @@ impl GitPanel {
     // ----- branches --------------------------------------------------------------------
 
     pub fn open_branch_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.repo_root() else {
-            return;
-        };
+        // The title bar can open the picker before the Git panel has ever loaded.
+        let root = self.repo_root().unwrap_or_else(|| self.root.clone());
         let filter = cx.new(|cx| EditableTextState::new(StringStorage::default(), cx));
         filter.read(cx).focus_handle(cx).focus(window, cx);
         let changes = cx.subscribe(&filter, |_, _, _: &TextChanged, cx| cx.notify());
@@ -1261,96 +1259,106 @@ impl GitPanel {
 
     // ----- rendering -------------------------------------------------------------------
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_toolbar(&self, status: &GitStatus, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
-        let count = self.status().map_or(0, |s| s.files.len());
-        let tab = |tab: GitTab, label: String, id: &'static str| {
-            let active = self.tab == tab;
-            div()
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .flex_1()
-                .flex()
-                .justify_center()
-                .py_1()
-                .cursor_pointer()
-                .text_size(px(12.))
-                .border_b_1()
-                .border_color(if active { colors.accent } else { colors.border })
-                .text_color(if active {
-                    colors.text
-                } else {
-                    colors.text_muted
-                })
-                .hover(|s| s.text_color(colors.text))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
+        let (label, target, id, hint) = match self.tab {
+            GitTab::Changes => (
+                "Changes",
+                GitTab::History,
+                "git-tab-history",
+                "Show history",
+            ),
+            GitTab::History => (
+                "History",
+                GitTab::Changes,
+                "git-tab-changes",
+                "Show changes",
+            ),
         };
+        let state = self.control_state(false);
         div()
             .flex()
-            .child(tab(
-                GitTab::Changes,
-                if count > 0 {
-                    format!("Changes ({count})")
-                } else {
-                    "Changes".to_owned()
-                },
-                "git-tab-changes",
-            ))
-            .child(tab(
-                GitTab::History,
-                "History".to_owned(),
-                "git-tab-history",
-            ))
+            .items_center()
+            .flex_shrink_0()
+            .px_2()
+            .h(px(44.))
+            .gap_1()
+            .child(
+                div()
+                    .id(id)
+                    .debug_selector(move || id.to_owned())
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label(hint)
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .rounded(px(6.))
+                    .p_1()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(colors.surface_hover))
+                    .tooltip(tooltip(hint))
+                    .child(label)
+                    .when(
+                        self.tab == GitTab::Changes && !status.files.is_empty(),
+                        |s| {
+                            s.child(
+                                div()
+                                    .rounded(px(4.))
+                                    .px_1()
+                                    .bg(colors.surface_hover)
+                                    .text_size(px(11.))
+                                    .child(status.files.len().to_string()),
+                            )
+                        },
+                    )
+                    .child(
+                        svg()
+                            .data(ICON_CHEVRON)
+                            .size(px(12.))
+                            .text_color(colors.text_muted),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_tab(target, cx))),
+            )
+            .child(div().flex_1())
+            .when(self.tab == GitTab::Changes, |s| {
+                let (added, removed) = status.files.iter().fold((0, 0), |(a, r), f| {
+                    (
+                        a + f.staged_stats.0 + f.unstaged_stats.0,
+                        r + f.staged_stats.1 + f.unstaged_stats.1,
+                    )
+                });
+                s.child(
+                    crate::ui::icon_button(
+                        "git-view-diff",
+                        include_bytes!("../../../assets/icons/diff.svg"),
+                        format!("View diff · +{added} −{removed}"),
+                        cx,
+                    )
+                    .debug_selector(|| "git-view-diff".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.open_all(cx))),
+                )
+                .child(
+                    crate::ui::icon_button(
+                        "git-stage-all-more",
+                        include_bytes!("../../../assets/icons/more.svg"),
+                        "More Git actions",
+                        cx,
+                    )
+                    .debug_selector(|| "git-stage-all-more".into())
+                    .when(state.dimmed, |s| s.opacity(0.5))
+                    .when(!state.disabled, |s| {
+                        s.on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                            this.stage_menu(event.position(), window, cx)
+                        }))
+                    }),
+                )
+            })
     }
 
     fn render_changes(&self, status: &GitStatus, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let (added, removed) = status.files.iter().fold((0, 0), |(a, r), f| {
-            (
-                a + f.staged_stats.0 + f.unstaged_stats.0,
-                r + f.staged_stats.1 + f.unstaged_stats.1,
-            )
-        });
-        let has_unstaged = status.unstaged().next().is_some();
-        let header = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1p5()
-            .border_b_1()
-            .border_color(colors.border)
-            .text_size(px(12.))
-            .child(
-                div()
-                    .id("git-view-diff")
-                    .debug_selector(|| "git-view-diff".into())
-                    .flex()
-                    .gap_1p5()
-                    .cursor_pointer()
-                    .text_color(colors.text_muted)
-                    .hover(|s| s.text_color(colors.text))
-                    .child("± View Diff")
-                    .child(stats(added, removed, cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_all(cx))),
-            )
-            .child(div().flex_1())
-            .child(split_button(
-                "git-stage-all",
-                div().child(if has_unstaged {
-                    "Stage All"
-                } else {
-                    "Unstage All"
-                }),
-                self.control_state(false),
-                cx,
-                cx.listener(move |this, _, _, cx| this.set_all_staged(has_unstaged, cx)),
-                cx.listener(|this, event: &ClickEvent, window, cx| {
-                    this.stage_menu(event.position(), window, cx)
-                }),
-            ));
-
         let mut list = div().flex().flex_col();
         let staged: Vec<&GitFile> = status.staged().collect();
         let unstaged: Vec<&GitFile> = status.unstaged().collect();
@@ -1385,7 +1393,6 @@ impl GitPanel {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(header)
             .child(
                 div()
                     .id("git-files")
@@ -1429,37 +1436,26 @@ impl GitPanel {
                     .flex_shrink_0()
                     .text_color(colors.text_muted),
             )
-            .child(div().flex_1().child(label))
+            .child(label)
+            .child(div().flex_1().text_size(px(11.)).child(count.to_string()))
             .child(
                 div()
-                    .h(px(16.))
-                    .min_w(px(16.))
+                    .id(format!("{id}-check"))
+                    .debug_selector(move || format!("{id}-check"))
                     .px_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .py_0p5()
                     .rounded(px(4.))
-                    .border_1()
-                    .border_color(colors.border)
-                    .text_size(px(10.))
-                    .child(count.to_string()),
-            )
-            .child(
-                checkbox(
-                    format!("{id}-check"),
-                    side == Side::Staged,
-                    self.control_state(false),
-                    cx,
-                )
-                .debug_selector(move || format!("{id}-check"))
-                .tooltip(tooltip(match side {
-                    Side::Staged => "Unstage all",
-                    Side::Unstaged => "Stage all",
-                }))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.set_all_staged(side == Side::Unstaged, cx);
-                })),
+                    .text_size(px(11.))
+                    .hover(|s| s.text_color(colors.text).bg(colors.background))
+                    .when(self.control_state(false).dimmed, |s| s.opacity(0.5))
+                    .child(match side {
+                        Side::Staged => "Unstage all",
+                        Side::Unstaged => "Stage all",
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_all_staged(side == Side::Unstaged, cx);
+                    })),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 match side {
@@ -1501,6 +1497,11 @@ impl GitPanel {
         let open = file.clone();
         let toggle = file.repo_path.clone();
         let discard = file.clone();
+        let action = if side == Side::Staged {
+            "Unstage file"
+        } else {
+            "Stage file"
+        };
         div()
             .id(group.clone())
             .group(group.clone())
@@ -1512,7 +1513,13 @@ impl GitPanel {
             .h(px(ROW_HEIGHT))
             .cursor_pointer()
             .hover(|s| s.bg(colors.surface_hover))
-            .child(status_badge(status, cx))
+            .child(
+                svg()
+                    .data(include_bytes!("../../../assets/icons/file.svg"))
+                    .size(px(14.))
+                    .flex_shrink_0()
+                    .text_color(colors.text_muted),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1573,31 +1580,43 @@ impl GitPanel {
             .when(added + removed > 0, |this| {
                 this.child(stats(added, removed, cx))
             })
+            .child(status_badge(status, cx))
             .child(
-                checkbox(
-                    format!("git-{prefix}-check-{index}"),
-                    side == Side::Staged,
-                    self.control_state(false),
-                    cx,
-                )
-                .debug_selector(move || format!("git-{prefix}-check-{index}"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.set_staged(vec![toggle.clone()], side == Side::Unstaged, cx);
-                })),
+                div()
+                    .id(format!("git-{prefix}-check-{index}"))
+                    .size(px(22.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .hover(|s| s.bg(colors.background))
+                    .when(self.control_state(false).dimmed, |s| s.opacity(0.5))
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label(action)
+                    .tooltip(tooltip(action))
+                    .child(
+                        svg()
+                            .data(if side == Side::Staged {
+                                include_bytes!("../../../assets/icons/minus.svg").as_slice()
+                            } else {
+                                include_bytes!("../../../assets/icons/plus.svg").as_slice()
+                            })
+                            .size(px(14.))
+                            .text_color(colors.text_muted),
+                    )
+                    .debug_selector(move || format!("git-{prefix}-check-{index}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_staged(vec![toggle.clone()], side == Side::Unstaged, cx);
+                    })),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.open_file(&open, side, cx)))
             .into_any_element()
     }
 
-    fn render_branch_bar(&self, status: &GitStatus, cx: &mut Context<Self>) -> AnyElement {
+    fn render_remote(&self, status: &GitStatus, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = cx.theme().colors.clone();
-        let branch = status.branch.clone().unwrap_or_else(|| {
-            status.head.as_deref().map_or_else(
-                || "no branch".to_owned(),
-                |h| format!("detached at {}", &h[..7.min(h.len())]),
-            )
-        });
         // The main remote action and its arrow.
         let remote: Option<RemoteButton> = match (&status.upstream, status.has_remote) {
             _ if status.branch.is_none() => None,
@@ -1609,64 +1628,39 @@ impl GitPanel {
             (Some(_), _) if status.ahead > 0 => Some((Some((ICON_ARROW_UP, status.ahead)), "Push")),
             (Some(_), _) => Some((None, "Fetch")),
         };
-        div()
+        let (arrow, label) = remote?;
+        let content = div()
             .flex()
             .items_center()
-            .gap_2()
-            .px_3()
-            .py_1p5()
-            .border_t_1()
-            .border_color(colors.border)
-            .bg(colors.surface)
-            .text_size(px(13.))
-            .child(
-                div()
-                    .id("git-branch")
-                    .debug_selector(|| "git-branch".into())
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .min_w_0()
-                    .px_1()
-                    .py_0p5()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(colors.surface_hover))
-                    .tooltip(tooltip("Switch or create a branch"))
-                    .child(
-                        svg()
-                            .data(ICON_BRANCH)
-                            .size(px(14.))
-                            .flex_shrink_0()
-                            .text_color(colors.text_muted),
-                    )
-                    .child(div().truncate().child(branch))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.branch_picker.is_some() {
-                            this.close_branch_picker(cx);
-                        } else {
-                            this.open_branch_picker(window, cx);
-                        }
-                    })),
-            )
-            .child(div().flex_1())
-            .when_some(remote, |this, (arrow, label)| {
-                let content = div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .when_some(arrow, |this, (icon, count)| {
-                        this.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_0p5()
-                                .child(svg().data(icon).size(px(13.)).text_color(colors.text))
-                                .child(count.to_string()),
-                        )
-                    })
-                    .child(label);
-                this.child(split_button(
+            .gap_1p5()
+            .when_some(arrow, |this, (icon, count)| {
+                this.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .child(svg().data(icon).size(px(13.)).text_color(colors.text))
+                        .child(count.to_string()),
+                )
+            })
+            .child(label);
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .text_size(px(12.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_color(colors.text_muted)
+                        .child(status.upstream.clone().unwrap_or_else(|| "Remote".into())),
+                )
+                .child(split_button(
                     "git-remote",
                     content,
                     self.control_state(false),
@@ -1680,8 +1674,8 @@ impl GitPanel {
                         this.remote_menu(event.position(), window, cx)
                     }),
                 ))
-            })
-            .into_any_element()
+                .into_any_element(),
+        )
     }
 
     /// The commit message (unless collapsed) with the commit controls under it.
@@ -1728,14 +1722,13 @@ impl GitPanel {
                                 .selection_color(gpui::Hsla::from(colors.accent).opacity(0.35))
                                 .w_full()
                                 .when(maximized, |this| this.h_full())
-                                .when(!maximized, |this| this.min_h(px(96.)).max_h(px(220.)))
+                                .when(!maximized, |this| this.min_h(px(58.)).max_h(px(220.)))
                                 .overflow_y_scroll()
                                 .pl_3()
                                 .pr(px(36.))
                                 .pt_2p5()
                                 .pb_1()
-                                .font_family(cx.theme().metrics.mono_font.clone())
-                                .text_size(px(13.)),
+                                .text_size(px(12.)),
                         ),
                 )
                 .child(
@@ -1773,7 +1766,10 @@ impl GitPanel {
             .flex()
             .flex_col()
             .when(maximized && !collapsed, |this| this.flex_1().min_h_0())
-            .border_t_1()
+            .mx_3()
+            .my_1()
+            .rounded(px(11.))
+            .border_1()
             .border_color(colors.border)
             .bg(colors.background)
             .children(editor)
@@ -1781,10 +1777,9 @@ impl GitPanel {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .pl_2()
-                    .pr_3()
-                    .py_2()
+                    .gap_0p5()
+                    .px_1p5()
+                    .py_1p5()
                     .child(
                         icon_button(
                             "git-commit-collapse",
@@ -2158,7 +2153,8 @@ impl Render for GitPanel {
             .on_action(cx.listener(|this, _: &crate::actions::ClosePicker, _, cx| {
                 this.close_branch_picker(cx)
             }))
-            .child(self.render_tabs(cx))
+            .child(self.render_toolbar(&status, cx))
+            .children(picker)
             .child(body)
             .when_some(self.notice.clone(), |this, (text, error)| {
                 this.child(
@@ -2180,8 +2176,7 @@ impl Render for GitPanel {
                         })),
                 )
             })
-            .children(picker)
-            .child(self.render_branch_bar(&status, cx))
+            .children(self.render_remote(&status, cx))
             .when(self.tab == GitTab::Changes, |this| {
                 this.child(self.render_commit_box(cx))
             })
@@ -2226,89 +2221,33 @@ fn stats(added: usize, removed: usize, cx: &App) -> impl IntoElement {
         .child(div().text_color(colors.error).child(format!("−{removed}")))
 }
 
-/// The status icon: a rounded square with a dot (modified), plus (new), minus
-/// (deleted), arrow (renamed) or exclamation mark (conflict), in the status color.
 fn status_badge(status: GitFileStatus, cx: &App) -> impl IntoElement {
     let colors = &cx.theme().colors;
-    let color: Rgba = match status {
-        GitFileStatus::Added | GitFileStatus::Untracked => colors.success,
-        GitFileStatus::Deleted | GitFileStatus::Conflicted => colors.error,
-        GitFileStatus::Modified | GitFileStatus::Renamed => colors.warning,
-    };
-    let bar = |w: f32, h: f32| div().w(px(w)).h(px(h)).rounded(px(0.5)).bg(color);
-    let mark = match status {
-        GitFileStatus::Modified => div()
-            .size(px(4.))
-            .rounded_full()
-            .bg(color)
-            .into_any_element(),
-        GitFileStatus::Added | GitFileStatus::Untracked => div()
-            .relative()
-            .size(px(7.))
-            .child(bar(7., 1.5).absolute().top(px(2.75)))
-            .child(bar(1.5, 7.).absolute().left(px(2.75)))
-            .into_any_element(),
-        GitFileStatus::Deleted => bar(7., 1.5).into_any_element(),
-        GitFileStatus::Renamed => div()
-            .text_size(px(9.))
-            .text_color(color)
-            .child("→")
-            .into_any_element(),
-        GitFileStatus::Conflicted => div()
-            .text_size(px(9.))
-            .font_weight(FontWeight::BOLD)
-            .text_color(color)
-            .child("!")
-            .into_any_element(),
+    let (label, color) = match status {
+        GitFileStatus::Added => ("A", colors.success),
+        GitFileStatus::Untracked => ("?", colors.success),
+        GitFileStatus::Deleted => ("D", colors.error),
+        GitFileStatus::Conflicted => ("!", colors.error),
+        GitFileStatus::Modified => ("M", colors.warning),
+        GitFileStatus::Renamed => ("R", colors.warning),
     };
     div()
-        .size(px(13.))
+        .id("git-file-status")
+        .tooltip(tooltip(match status {
+            GitFileStatus::Added => "Added",
+            GitFileStatus::Untracked => "Untracked",
+            GitFileStatus::Deleted => "Deleted",
+            GitFileStatus::Conflicted => "Conflict",
+            GitFileStatus::Modified => "Modified",
+            GitFileStatus::Renamed => "Renamed",
+        }))
+        .w(px(12.))
         .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(3.))
-        .border_1()
-        .border_color(color)
-        .child(mark)
-}
-
-/// A drawn checkbox: dark when off, a check mark in the accent color when on.
-fn checkbox(
-    id: impl Into<gpui::ElementId>,
-    checked: bool,
-    state: ControlState,
-    cx: &App,
-) -> gpui::Stateful<gpui::Div> {
-    let colors = &cx.theme().colors;
-    div()
-        .id(id)
-        .size(px(16.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if checked {
-            colors.accent.opacity(0.7)
-        } else {
-            colors.border
-        })
-        .bg(colors.background)
-        .when(checked, |this| {
-            this.child(
-                svg()
-                    .data(ICON_CHECK)
-                    .size(px(11.))
-                    .text_color(colors.accent),
-            )
-        })
-        .when(state.dimmed, |this| this.opacity(0.5))
-        .when(!state.dimmed, |this| {
-            let hover = colors.text_muted;
-            this.cursor_pointer().hover(move |s| s.border_color(hover))
-        })
+        .text_center()
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color)
+        .child(label)
 }
 
 /// A button with a main action and a chevron opening more.
@@ -2336,17 +2275,17 @@ fn split_button(
         .flex()
         .flex_shrink_0()
         .overflow_hidden()
-        .rounded(px(5.))
+        .rounded(px(6.))
         .border_1()
         .border_color(colors.border)
         .bg(colors.surface_hover)
-        .text_size(px(13.))
+        .text_size(px(12.))
         .text_color(colors.text)
         .when(state.dimmed, |this| this.opacity(0.5))
         .child(
             part(id.into())
                 .debug_selector(move || id.to_owned())
-                .px_2()
+                .px_1p5()
                 .child(content)
                 .when(!state.disabled, |this| this.on_click(on_click)),
         )

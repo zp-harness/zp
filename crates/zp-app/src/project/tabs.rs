@@ -57,6 +57,12 @@ impl Render for TabGhost {
     }
 }
 
+#[derive(Default)]
+pub(super) struct TabScroll {
+    handle: gpui::ScrollHandle,
+    shown: Option<(gpui::EntityId, usize, gpui::Pixels)>,
+}
+
 impl ProjectWindow {
     #[cfg(feature = "visual-tests")]
     pub fn tabs_mut(&mut self) -> &mut [Tab] {
@@ -908,6 +914,27 @@ impl ProjectWindow {
         )
     }
 
+    /// Reveal the selection when it moves, without overriding manual scrolling on redraw.
+    pub(super) fn update_tab_scroll(&mut self, width: gpui::Pixels) {
+        self.tab_scroll.retain(|pane, _| self.panes.contains(*pane));
+        for pane in self.panes.panes() {
+            let selected = self.pane_active_index(pane).map(|index| {
+                let position = self.tabs[..index]
+                    .iter()
+                    .filter(|tab| tab.pane == pane)
+                    .count();
+                (self.tabs[index].conversation.entity_id(), position, width)
+            });
+            let scroll = self.tab_scroll.entry(pane).or_default();
+            if selected != scroll.shown {
+                scroll.shown = selected;
+                if let Some((_, position, _)) = selected {
+                    scroll.handle.scroll_to_item(position);
+                }
+            }
+        }
+    }
+
     /// The tab bar of `pane`.
     pub(crate) fn render_tab_bar(&self, pane: PaneId, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
@@ -919,68 +946,47 @@ impl ProjectWindow {
             let active = Some(index) == shown;
             let title: SharedString = tab.conversation.read(cx).title().into();
             let group = SharedString::from(format!("tab-{index}"));
-            let side_width = px(if tab.pinned { 48. } else { 16. });
+
             div()
                 .id(("tab", index))
                 .debug_selector(move || format!("tab-{index}"))
                 .group(group.clone())
-                .h_full()
+                .h(px(32.))
                 .flex()
                 .items_center()
                 .gap_1p5()
                 .flex_shrink_0()
-                .min_w(px(80.))
-                .max_w(px(220.))
-                .px_1p5()
-                .border_r_1()
-                .border_color(colors.border)
+                .min_w(px(76.))
+                .max_w(px(202.))
+                .px_2()
+                .rounded(px(8.))
+                .text_size(px(12.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .cursor_pointer()
-                .relative()
-                .when(active, |this| this.bg(colors.background))
-                .when(active && focused, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(2.))
-                            .bg(colors.accent),
+                .tooltip(crate::ui::tooltip(title.clone()))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(active, |s| s.bg(colors.surface_hover))
+                .when(focused && active, |s| {
+                    s.bg(gpui::Hsla::from(colors.accent).opacity(0.17))
+                })
+                .when(!active, |s| {
+                    s.text_color(colors.text_muted)
+                        .hover(|s| s.bg(colors.surface_hover).text_color(colors.text))
+                })
+                .when(tab.pinned, |s| {
+                    s.child(
+                        gpui::svg()
+                            .data(include_bytes!("../../../../assets/icons/star.svg"))
+                            .size(px(13.))
+                            .text_color(colors.text_muted),
                     )
                 })
-                .when(!active, |this| {
-                    this.border_b_1()
-                        .text_color(colors.text_muted)
-                        .hover(|s| s.bg(colors.surface_hover))
-                })
+                .children(self.render_tab_status(index, cx))
                 .child(
                     div()
-                        .w(side_width)
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap_1()
-                        .when(tab.pinned, |this| {
-                            this.child(
-                                div()
-                                    .px_1()
-                                    .rounded(px(3.))
-                                    .text_size(px(10.))
-                                    .text_color(colors.text_muted)
-                                    .bg(colors.code_background)
-                                    .child("pinned"),
-                            )
-                        })
-                        .children(self.render_tab_status(index, cx)),
-                )
-                .child(
-                    div()
-                        .flex_1()
                         .min_w_0()
-                        .text_center()
                         .truncate()
-                        .when(tab.preview, |this| this.italic())
+                        .when(tab.preview, |s| s.italic())
                         .child(title.clone()),
                 )
                 .when(!tab.pinned, |this| {
@@ -992,8 +998,9 @@ impl ProjectWindow {
                             .text_center()
                             .rounded(px(3.))
                             .text_color(colors.text_muted)
-                            .invisible()
-                            .group_hover(group, |s| s.visible())
+                            .when(!active, |s| {
+                                s.invisible().group_hover(group, |s| s.visible())
+                            })
                             .hover(|s| s.bg(colors.surface_hover).text_color(colors.text))
                             .child("×")
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1001,9 +1008,6 @@ impl ProjectWindow {
                                 this.close_tab(index, window, cx)
                             })),
                     )
-                })
-                .when(tab.pinned, |this| {
-                    this.child(div().w(side_width).flex_shrink_0())
                 })
                 .on_click(
                     cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -1053,48 +1057,39 @@ impl ProjectWindow {
             .is_some_and(|c| c.read(cx).is_tree_open());
         div()
             .id(("tab-bar", pane as usize))
-            .relative()
-            .h(px(36.))
+            .h(px(38.))
+            .w_full()
+            .min_w_0()
             .flex_shrink_0()
             .flex()
             .items_center()
-            .bg(colors.surface)
-            // The active tab paints over this line to join the conversation below.
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .w_full()
-                    .h(px(1.))
-                    .bg(colors.border),
-            )
+            .gap_1()
+            .when(matches!(self.panes, PaneNode::Split { .. }), |s| {
+                s.bg(colors.workspace).px_1()
+            })
             .child(
                 div()
                     .id("tabs")
                     .h_full()
                     .flex()
                     .items_center()
+                    .gap_0p5()
                     .min_w_0()
                     .overflow_x_scroll()
+                    .track_scroll(&self.tab_scroll[&pane].handle)
                     .children(tabs),
             )
             .child(
-                div()
-                    .id("new-tab")
-                    .w(px(32.))
-                    .h_full()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(colors.text_muted)
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(colors.text))
-                    .child("+")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let session = new_session(&this.root, cx);
-                        this.add_tab_in(session, false, pane, window, cx);
-                    })),
+                crate::ui::icon_button(
+                    "new-tab",
+                    include_bytes!("../../../../assets/icons/plus.svg"),
+                    "New chat",
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let session = new_session(&this.root, cx);
+                    this.add_tab_in(session, false, pane, window, cx);
+                })),
             )
             .child(div().flex_1().h_full())
             // Dropping on the bar outside the tabs puts the tab last in this pane.
@@ -1105,28 +1100,19 @@ impl ProjectWindow {
                 }
             }))
             .child(
-                div()
-                    .id("tree-toggle")
-                    .mb_1()
-                    .mr_2()
-                    .px_2()
-                    .py_0p5()
-                    .rounded(px(4.))
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .text_color(if tree_open {
-                        colors.text
-                    } else {
-                        colors.text_muted
-                    })
-                    .when(tree_open, |this| this.bg(colors.surface_hover))
-                    .hover(|s| s.text_color(colors.text))
-                    .child("Tree")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        if let Some(conversation) = &shown_conversation {
-                            conversation.update(cx, |view, cx| view.toggle_tree(cx));
-                        }
-                    })),
+                crate::ui::icon_button(
+                    "tree-toggle",
+                    include_bytes!("../../../../assets/icons/session-tree.svg"),
+                    "Session tree",
+                    cx,
+                )
+                .aria_expanded(tree_open)
+                .when(tree_open, |s| s.bg(colors.surface_hover))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    if let Some(conversation) = &shown_conversation {
+                        conversation.update(cx, |view, cx| view.toggle_tree(cx));
+                    }
+                })),
             )
     }
 }

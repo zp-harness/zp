@@ -105,6 +105,14 @@ impl ChangesPanel {
         }
     }
 
+    pub fn open_branch_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode != ChangesMode::Git {
+            self.set_mode(ChangesMode::Git, cx);
+        }
+        self.git
+            .update(cx, |git, cx| git.open_branch_picker(window, cx));
+    }
+
     /// The Git view (tests).
     #[cfg(any(test, feature = "visual-tests"))]
     pub fn git(&self) -> &Entity<GitPanel> {
@@ -314,11 +322,14 @@ impl ChangesPanel {
             let active = self.mode == mode;
             div()
                 .id(label)
-                .px_2()
-                .py_0p5()
-                .rounded(px(4.))
+                .flex_1()
+                .min_w_0()
+                .text_center()
+                .py_1()
+                .rounded(px(6.))
                 .cursor_pointer()
-                .text_size(px(11.))
+                .text_size(px(12.))
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .when(active, |this| {
                     this.bg(colors.surface_hover).text_color(colors.text)
                 })
@@ -328,26 +339,19 @@ impl ChangesPanel {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
         };
         div()
+            .mx_3()
+            .mt_2()
+            .mb_2()
             .flex()
             .items_center()
-            .justify_between()
-            .px_3()
-            .pt_3()
-            .pb_1()
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(colors.text_muted)
-                    .child("CHANGES"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_0p5()
-                    .child(tab(ChangesMode::Session, "Session"))
-                    .child(tab(ChangesMode::Turns, "Turns"))
-                    .child(tab(ChangesMode::Git, "Git")),
-            )
+            .gap_0p5()
+            .p(px(3.))
+            .rounded(px(9.))
+            .bg(colors.background)
+            .flex_shrink_0()
+            .child(tab(ChangesMode::Session, "Session"))
+            .child(tab(ChangesMode::Turns, "Turns"))
+            .child(tab(ChangesMode::Git, "Git"))
     }
 
     fn render_file(

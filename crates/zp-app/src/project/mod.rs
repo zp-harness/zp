@@ -40,6 +40,7 @@ use crate::workspace::{self, Workspaces};
 pub use panes::PaneDrop;
 pub use tabs::Tab;
 
+pub(crate) const STATUS_BAR_HEIGHT: f32 = 37.;
 const SIDEBAR_WIDTH: (f32, f32) = (160.0, 480.0);
 const RIGHT_PANEL_WIDTH: (f32, f32) = (220.0, 640.0);
 /// The conversation column never gets narrower than this when resizing panels.
@@ -184,6 +185,7 @@ pub struct ProjectWindow {
     panes: PaneNode,
     /// The conversation each pane shows.
     pane_active: HashMap<PaneId, gpui::EntityId>,
+    tab_scroll: HashMap<PaneId, tabs::TabScroll>,
     next_pane: PaneId,
     /// Where a dragged tab would land: a pane and the part of it under the pointer.
     pane_drop: Option<(PaneId, PaneDrop)>,
@@ -443,6 +445,7 @@ impl ProjectWindow {
             active: 0,
             panes: PaneNode::default(),
             pane_active: HashMap::new(),
+            tab_scroll: HashMap::new(),
             next_pane: 1,
             pane_drop: None,
             sidebar: sidebar::Sidebar::new(search),
@@ -659,12 +662,15 @@ impl ProjectWindow {
         cx: &mut Context<Self>,
     ) {
         let PanelResize(edge) = *event.drag(cx);
+        let sides = AppSettings::panels(cx);
+        let width = window.viewport_size().width.as_f32();
+        fit_panels(&mut self.layout, &sides, width);
         resize_layout(
             &mut self.layout,
-            &AppSettings::panels(cx),
+            &sides,
             edge,
             event.event.position.x.as_f32(),
-            window.viewport_size().width.as_f32(),
+            width,
         );
         self.save_layout(cx);
         cx.notify();
@@ -794,10 +800,15 @@ impl ProjectWindow {
     /// is drawn, the cursor changes, and pressing anywhere on the border line starts the
     /// resize. Laid over the whole panel row (after the center column), so neither the
     /// panel nor the center covers it.
-    fn resize_handle(&self, edge: PanelEdge, sides: &PanelSettings) -> impl IntoElement {
+    fn resize_handle(
+        &self,
+        edge: PanelEdge,
+        sides: &PanelSettings,
+        layout: &PanelLayout,
+    ) -> impl IntoElement {
         let half = RESIZE_HANDLE_WIDTH / 2.0;
         // The panel's border is its innermost pixel column.
-        let border = edge.outer_offset(&self.layout, sides) + edge.width(&self.layout);
+        let border = edge.outer_offset(layout, sides) + edge.width(layout);
         let inset = px(border - 0.5 - half);
         div()
             .id(match edge {
@@ -816,11 +827,20 @@ impl ProjectWindow {
             .on_drag(PanelResize(edge), |_, _, _, cx| cx.new(|_| NoPreview))
     }
 
-    fn render_center(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_center(
+        &self,
+        left_empty: bool,
+        right_empty: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .id("center")
             .flex_1()
             .min_w(px(CENTER_MIN_WIDTH))
+            .when(left_empty, |s| s.ml_2())
+            .when(right_empty, |s| s.mr_2())
+            .bg(cx.theme().colors.background)
+            .overflow_hidden()
             .h_full()
             .flex()
             .flex_col()
@@ -830,124 +850,190 @@ impl ProjectWindow {
                 this.child(div().flex_1().min_h_0().child(self.render_panes(cx)))
             })
             .children(self.render_terminal_panel(cx))
+            // GPUI clips descendants to a rectangle. Paint the outside of the rounded
+            // workspace last so opaque children (composer, terminal, diff) can't cover it.
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    |bounds, _, window, cx| {
+                        let radius = px(13.);
+                        window.paint_quad(
+                            gpui::outline(
+                                bounds.extend(radius.into()),
+                                cx.theme().colors.workspace,
+                                gpui::BorderStyle::Solid,
+                            )
+                            .border_widths(radius)
+                            .corner_radii(radius * 2.),
+                        );
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
     }
 
-    fn render_right_panel(&self, side: PanelSide, cx: &App) -> impl IntoElement {
-        let colors = cx.theme().colors.clone();
+    fn render_right_panel(&self, width: f32) -> impl IntoElement {
         div()
             .id("right-panel")
-            .w(px(self.layout.right_panel_width))
+            .w(px(width))
             .h_full()
             .flex_shrink_0()
-            .bg(colors.surface)
-            .map(|this| match side {
-                PanelSide::Left => this.border_r_1(),
-                PanelSide::Right => this.border_l_1(),
-            })
-            .border_color(colors.border)
             .child(self.changes.clone())
     }
 
     fn render_panel(
         &self,
         edge: PanelEdge,
-        sides: &PanelSettings,
+        layout: &PanelLayout,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let side = edge.side(sides);
         match edge {
-            PanelEdge::Sidebar => self.render_sidebar(side, cx).into_any_element(),
-            PanelEdge::Right => self.render_right_panel(side, cx).into_any_element(),
+            PanelEdge::Sidebar => self
+                .render_sidebar(layout.sidebar_width, cx)
+                .into_any_element(),
+            PanelEdge::Right => self
+                .render_right_panel(layout.right_panel_width)
+                .into_any_element(),
         }
     }
 
-    fn render_title_bar(&self, cx: &App) -> impl IntoElement {
+    fn render_title_bar(&self, sides: &PanelSettings, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
-        title_bar("title-bar")
-            .gap_2()
-            .pr_0p5()
-            .bg(colors.surface)
-            .border_b_1()
-            .border_color(colors.border)
+        let bar = if CUSTOM_TITLE_BAR {
+            title_bar("title-bar")
+        } else {
+            div()
+                .id("title-bar")
+                .w_full()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .px_3()
+        };
+        let branch = self.branch.clone();
+        let toggle = |edge: PanelEdge, cx: &mut Context<Self>| {
+            let id = match edge {
+                PanelEdge::Sidebar => "status-sessions",
+                PanelEdge::Right => "status-changes",
+            };
+            let icon: &'static [u8] = match edge.side(sides) {
+                PanelSide::Left => include_bytes!("../../../../assets/icons/panel-left.svg"),
+                PanelSide::Right => include_bytes!("../../../../assets/icons/panel-right.svg"),
+            };
+            let open = edge.visible(&self.layout);
+            let hint = if edge == PanelEdge::Right {
+                let count = self.changes.read(cx).file_count();
+                format!(
+                    "Changes ({count} file{} changed)",
+                    if count == 1 { "" } else { "s" }
+                )
+            } else if open {
+                "Hide Session List".to_owned()
+            } else {
+                "Show Session List".to_owned()
+            };
+            crate::ui::icon_button(id, icon, hint, cx)
+                .debug_selector(move || id.into())
+                .aria_expanded(open)
+                .when(open, |s| s.bg(colors.surface_hover))
+                .on_click(cx.listener(move |this, _, window, cx| match edge {
+                    PanelEdge::Sidebar => this.toggle_sidebar(&ToggleSidebar, window, cx),
+                    PanelEdge::Right => this.toggle_right_panel(&ToggleRightPanel, window, cx),
+                }))
+        };
+        let controls = |side: PanelSide, cx: &mut Context<Self>| {
+            let order = match side {
+                PanelSide::Left => [PanelEdge::Sidebar, PanelEdge::Right],
+                PanelSide::Right => [PanelEdge::Right, PanelEdge::Sidebar],
+            };
+            order
+                .into_iter()
+                .filter(|edge| edge.side(sides) == side)
+                .map(|edge| toggle(edge, cx))
+                .collect::<Vec<_>>()
+        };
+        bar.h(px(crate::ui::WORKSPACE_BAR_HEIGHT))
+            .gap_1()
+            .children(controls(PanelSide::Left, cx))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
+                    .px_1()
+                    .flex_shrink_0()
+                    .max_w(px(220.))
                     .child(
                         div()
+                            .min_w_0()
+                            .max_w(px(115.))
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.name.clone()),
                     )
-                    .when_some(self.branch.clone(), |this, branch| {
-                        this.child(
+                    .when_some(branch, |s, branch| {
+                        s.child(
                             div()
-                                .truncate()
+                                .id("git-branch")
+                                .debug_selector(|| "git-branch".into())
+                                .role(gpui::accesskit::Role::Button)
+                                .aria_label("Switch or create a branch")
+                                .flex()
+                                .items_center()
+                                .min_w_0()
+                                .gap_1()
+                                .px_1p5()
+                                .py_1()
+                                .rounded(px(6.))
+                                .text_size(px(12.))
                                 .text_color(colors.text_muted)
-                                .child(format!("⎇ {branch}")),
+                                .cursor_pointer()
+                                .hover(|s| s.bg(colors.surface_hover).text_color(colors.text))
+                                .tooltip(crate::ui::tooltip(format!(
+                                    "{branch} · Switch or create a branch"
+                                )))
+                                .child(
+                                    svg()
+                                        .data(include_bytes!(
+                                            "../../../../assets/icons/git-branch.svg"
+                                        ))
+                                        .size(px(14.))
+                                        .flex_shrink_0()
+                                        .text_color(colors.text_muted),
+                                )
+                                .child(div().min_w_0().truncate().child(branch))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if !this.layout.right_panel_visible {
+                                        this.toggle_right_panel(&ToggleRightPanel, window, cx);
+                                    }
+                                    this.changes.update(cx, |panel, cx| {
+                                        panel.open_branch_picker(window, cx)
+                                    });
+                                })),
                         )
                     }),
             )
-            .child(crate::ui::title_bar_controls(cx))
-    }
-
-    fn render_sidebar_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = &cx.theme().colors;
-        let open = self.layout.sidebar_visible;
-        let on_right = AppSettings::panels(cx).sessions() == PanelSide::Right;
-        let icon = if open {
-            colors.status_bar_active_icon
-        } else {
-            colors.text_muted
-        };
-        let hover = colors.surface_hover;
-        div()
-            .id("status-sessions")
-            .debug_selector(|| "status-sessions".into())
-            .role(gpui::accesskit::Role::Button)
-            .aria_label("Session list")
-            .aria_expanded(open)
-            .size(px(20.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(4.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .tooltip(crate::ui::tooltip(if open {
-                "Hide Session List"
-            } else {
-                "Show Session List"
-            }))
+            .child(div().flex_1().min_w_0().when(
+                !self.terminal_maximized(),
+                |s| match self.panes {
+                    PaneNode::Pane { id } => s.child(self.render_tab_bar(id, cx)),
+                    PaneNode::Split { .. } => s,
+                },
+            ))
             .child(
-                div()
-                    .w(px(13.))
-                    .h(px(11.))
-                    .rounded(px(2.))
-                    .border_1()
-                    .border_color(icon)
-                    .flex()
-                    .when(on_right, |this| this.justify_end())
-                    .child(
-                        div()
-                            .w(px(4.))
-                            .h_full()
-                            .map(|this| {
-                                if on_right {
-                                    this.border_l_1()
-                                } else {
-                                    this.border_r_1()
-                                }
-                            })
-                            .border_color(icon),
-                    ),
+                crate::ui::icon_button(
+                    "command-palette",
+                    include_bytes!("../../../../assets/icons/command.svg"),
+                    "Command Palette",
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx))),
             )
-            .on_click(
-                cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx)),
-            )
+            .children(controls(PanelSide::Right, cx))
     }
 
     fn render_status_bar(
@@ -968,7 +1054,6 @@ impl ProjectWindow {
             .iter()
             .filter(|tab| tab.conversation.read(cx).is_running())
             .count();
-        let changed_files = self.changes.read(cx).file_count();
         let waiting = self
             .tabs
             .iter()
@@ -1101,69 +1186,19 @@ impl ProjectWindow {
         }
         div()
             .id("status-bar")
-            .h(px(30.))
+            .h(px(STATUS_BAR_HEIGHT))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_between()
-            .pl_1p5()
-            .pr_3()
-            .py_0p5()
+            .px_3()
             .text_size(px(12.))
             .text_color(colors.text_muted)
-            .bg(colors.status_bar)
-            .border_t_1()
-            .border_color(colors.status_bar_border)
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap_1()
-                            .child(self.render_sidebar_button(cx))
-                            .child(self.render_terminal_button(cx))
-                            .child(
-                                div()
-                                    .id("status-changes")
-                                    .debug_selector(|| "status-changes".into())
-                                    .size(px(20.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(colors.surface_hover))
-                                    .tooltip(crate::ui::tooltip(format!(
-                                        "Changes ({changed_files} file{} changed)",
-                                        if changed_files == 1 { "" } else { "s" }
-                                    )))
-                                    .child(
-                                        svg()
-                                            .data(include_bytes!("../../../../assets/icons/git-branch.svg"))
-                                            .size(px(13.))
-                                            .text_color(if self.layout.right_panel_visible {
-                                                colors.status_bar_active_icon
-                                            } else {
-                                                colors.text_muted
-                                            }),
-                                    )
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_right_panel(&ToggleRightPanel, window, cx)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        self.branch
-                            .as_ref()
-                            .map(|branch| format!("⎇ {branch}"))
-                            .unwrap_or_default(),
-                    )
+                div().flex().flex_shrink_0().items_center().gap_1()
+                    .child(crate::ui::settings_button(cx))
+                    .child(self.render_terminal_button(cx))
+                    .children(crate::updates::title_bar_button(true, cx))
                     .when(restricted, |this| {
                         this.child(
                             div()
@@ -1196,10 +1231,6 @@ impl ProjectWindow {
                             .gap_3()
                             .children(right),
                     )
-                    // Without a custom title row, its controls live here.
-                    .when(!CUSTOM_TITLE_BAR, |this| {
-                        this.child(crate::ui::status_bar_controls(cx))
-                    }),
             )
     }
 
@@ -1333,6 +1364,34 @@ pub(crate) fn new_session(root: &Path, cx: &App) -> Session {
     }
 }
 
+fn panel_space(layout: &PanelLayout, sides: &PanelSettings, window_width: f32) -> f32 {
+    let both_edges =
+        layout.sidebar_visible && layout.right_panel_visible && sides.sessions() != sides.changes();
+    window_width - CENTER_MIN_WIDTH - if both_edges { 0. } else { 8. }
+}
+
+/// Fit the visible panels to the window without changing saved widths on resize.
+/// The conversation has an inset on each edge without a panel.
+fn fit_panels(layout: &mut PanelLayout, sides: &PanelSettings, window_width: f32) {
+    let mut available = panel_space(layout, sides, window_width);
+    if layout.sidebar_visible {
+        let reserved = if layout.right_panel_visible {
+            RIGHT_PANEL_WIDTH.0
+        } else {
+            0.
+        };
+        layout.sidebar_width = layout
+            .sidebar_width
+            .min((available - reserved).max(SIDEBAR_WIDTH.0));
+        available -= layout.sidebar_width;
+    }
+    if layout.right_panel_visible {
+        layout.right_panel_width = layout
+            .right_panel_width
+            .min(available.max(RIGHT_PANEL_WIDTH.0));
+    }
+}
+
 /// Sets a panel width from the pointer position (in window coordinates), keeping the
 /// center column usable. `sides` tells which window edge each panel is docked to.
 pub fn resize_layout(
@@ -1354,7 +1413,7 @@ pub fn resize_layout(
         PanelSide::Right => window_width - pointer_x - offset,
     };
     let (min, max) = edge.limits();
-    let max = (window_width - other_width - CENTER_MIN_WIDTH).min(max);
+    let max = (panel_space(layout, sides, window_width) - other_width).min(max);
     *edge.width_mut(layout) = width.min(max).max(min);
 }
 
@@ -1379,6 +1438,9 @@ impl Render for ProjectWindow {
             }
         }
         right.reverse();
+        self.update_tab_scroll(window.viewport_size().width);
+        let mut layout = self.layout.clone();
+        fit_panels(&mut layout, &sides, window.viewport_size().width.as_f32());
         let theme = cx.theme();
         let colors = theme.colors.clone();
         let font_size = theme.metrics.font_size;
@@ -1458,13 +1520,11 @@ impl Render for ProjectWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(colors.background)
+            .bg(colors.workspace)
             .text_color(colors.text)
             .font(crate::ui::ui_font())
             .text_size(font_size)
-            .when(CUSTOM_TITLE_BAR, |this| {
-                this.child(self.render_title_bar(cx))
-            })
+            .child(self.render_title_bar(&sides, cx))
             .child(
                 div()
                     .relative()
@@ -1472,18 +1532,21 @@ impl Render for ProjectWindow {
                     .min_h_0()
                     .flex()
                     .flex_row()
-                    .children(left.iter().map(|edge| self.render_panel(*edge, &sides, cx)))
-                    .child(self.render_center(cx))
+                    .children(
+                        left.iter()
+                            .map(|edge| self.render_panel(*edge, &layout, cx)),
+                    )
+                    .child(self.render_center(left.is_empty(), right.is_empty(), cx))
                     .children(
                         right
                             .iter()
-                            .map(|edge| self.render_panel(*edge, &sides, cx)),
+                            .map(|edge| self.render_panel(*edge, &layout, cx)),
                     )
                     // Last, so they sit above both neighbors of each border.
                     .children(
                         left.iter()
                             .chain(&right)
-                            .map(|edge| self.resize_handle(*edge, &sides)),
+                            .map(|edge| self.resize_handle(*edge, &sides, &layout)),
                     ),
             )
             .child(self.render_status_bar(window, cx))
@@ -1512,6 +1575,30 @@ impl Render for ProjectWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_windows_fit_both_panels_and_the_conversation() {
+        for side in [PanelSide::Left, PanelSide::Right] {
+            let mut layout = PanelLayout {
+                right_panel_visible: true,
+                sidebar_width: SIDEBAR_WIDTH.1,
+                right_panel_width: RIGHT_PANEL_WIDTH.1,
+                ..PanelLayout::default()
+            };
+            let sides = PanelSettings {
+                sessions: Some(side),
+                changes: Some(PanelSide::Right),
+            };
+            fit_panels(&mut layout, &sides, 720.);
+            assert!(layout.sidebar_width >= SIDEBAR_WIDTH.0);
+            assert!(layout.right_panel_width >= RIGHT_PANEL_WIDTH.0);
+            let inset = if side == PanelSide::Right { 8. } else { 0. };
+            assert_eq!(
+                layout.sidebar_width + layout.right_panel_width + CENTER_MIN_WIDTH + inset,
+                720.
+            );
+        }
+    }
 
     #[test]
     fn panel_resizing_is_clamped() {

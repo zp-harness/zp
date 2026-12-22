@@ -233,8 +233,9 @@ pub fn open_project(
         cx,
     );
     if let Some(titlebar) = &mut options.titlebar
-        && let Some(position) = &mut titlebar.traffic_light_position {
-        position.y += px((ui::WORKSPACE_BAR_HEIGHT-ui::TITLE_BAR_HEIGHT)/2.);
+        && let Some(position) = &mut titlebar.traffic_light_position
+    {
+        position.y += px((ui::WORKSPACE_BAR_HEIGHT - ui::TITLE_BAR_HEIGHT) / 2.);
     }
     let window_root = root.clone();
     let open = cx.open_window(options, move |window, cx| {

@@ -68,21 +68,65 @@ pub fn app_logo(cx: &App) -> Option<std::sync::Arc<gpui::RenderImage>> {
     .clone()
 }
 
-/// The Update button and the settings gear, at the end of a custom title row (macOS).
-pub fn title_bar_controls(cx: &App) -> Div {
-    window_controls(cx)
+/// An icon-only workspace action. Keep mouse-downs off the draggable title bar.
+pub fn icon_button(
+    id: &'static str,
+    icon: &'static [u8],
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let label = label.into();
+    let colors = &cx.theme().colors;
+    let hover = colors.surface_hover;
+    div()
+        .id(id)
+        .group(id)
+        .role(gpui::accesskit::Role::Button)
+        .aria_label(label.clone())
+        .size(px(29.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .tooltip(tooltip(label))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            svg()
+                .data(icon)
+                .size(px(16.))
+                .text_color(colors.text_muted)
+                .group_hover(id, |s| s.text_color(colors.text)),
+        )
 }
 
 /// A compact Settings shortcut in the workspace footer.
 pub fn settings_button(cx: &App) -> Stateful<Div> {
-    let colors=cx.theme().colors.clone();
-    div().id("open-settings").flex().items_center().gap_1p5().px_2().py_1()
-        .rounded(px(6.)).cursor_pointer().hover(|s|s.bg(colors.surface_hover).text_color(colors.text))
-        .child(svg().data(include_bytes!("../../../assets/icons/settings.svg")).text_color(colors.text_muted).size(px(14.)))
-        .child("Settings").on_click(|_,_,cx|crate::settings::SettingsWindow::open(cx))
+    let colors = cx.theme().colors.clone();
+    div()
+        .id("open-settings")
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .py_1()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(colors.surface_hover).text_color(colors.text))
+        .child(
+            svg()
+                .data(include_bytes!("../../../assets/icons/settings.svg"))
+                .text_color(colors.text_muted)
+                .size(px(14.)),
+        )
+        .child("Settings")
+        .on_click(|_, _, cx| crate::settings::SettingsWindow::open(cx))
 }
 
-fn window_controls(cx: &App) -> Div {
+/// The Update button and settings gear in a custom title row (macOS).
+pub fn title_bar_controls(cx: &App) -> Div {
     let colors = cx.theme().colors.clone();
     div()
         .flex()
