@@ -284,6 +284,25 @@ pub fn run(out: PathBuf) {
         .save(out.join("3-done.png"))
         .unwrap();
 
+    if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("conversation") {
+        window
+            .update(&mut cx, |view, _, cx| {
+                view.active_conversation().unwrap().update(cx, |chat, cx| {
+                    chat.scroll_to_row(0);
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        pump(&mut cx, Duration::from_millis(150));
+        cx.capture_screenshot(window.into())
+            .unwrap()
+            .save(out.join("conversation-tools.png"))
+            .unwrap();
+        subagent_edits(&mut cx, &faux, &out);
+        parallel_subagents(&mut cx, &faux, &out);
+        return;
+    }
+
     let conversation = cx.update(|cx| {
         window
             .read(cx)
@@ -1238,6 +1257,20 @@ fn workspace(
             // outer edges. Its floating chat input is inset and is not the baseline.
             let top = crate::ui::WORKSPACE_BAR_HEIGHT as u32 * scale;
             let bottom = image.height() - crate::project::STATUS_BAR_HEIGHT as u32 * scale;
+            if focused {
+                // Scan from above so the placeholder text does not count as an edge.
+                let editor_top = |x| {
+                    let fill = image.get_pixel(x, y);
+                    (bottom - 140 * scale..y)
+                        .find(|&row| image.get_pixel(x, row) == fill)
+                        .expect("missing editor top edge")
+                };
+                assert_eq!(
+                    editor_top(image.width() / 2),
+                    editor_top(edge - 48 * scale),
+                    "{scene}: chat and commit inputs must align"
+                );
+            }
             for row in [top, bottom - 1] {
                 assert_eq!(
                     image.get_pixel(edge - 20 * scale, row),
@@ -1746,7 +1779,7 @@ fn subagent_edits(cx: &mut VisualTestAppContext, faux: &FauxProvider, out: &std:
         "The subagent fixed add() and added a test.",
     ));
     let window = cx
-        .open_offscreen_window(size(px(1280.), px(820.)), |window, cx| {
+        .open_offscreen_window(size(px(1200.), px(820.)), |window, cx| {
             cx.new(|cx| ProjectWindow::new(root.clone(), window, cx))
         })
         .unwrap();
@@ -1763,6 +1796,14 @@ fn subagent_edits(cx: &mut VisualTestAppContext, faux: &FauxProvider, out: &std:
         .unwrap()
         .save(out.join("14b-subagent-write-access.png"))
         .unwrap();
+    if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("conversation") {
+        cx.dispatch_action(any, crate::actions::ToggleRightPanel);
+        pump(cx, Duration::from_millis(300));
+        cx.capture_screenshot(any)
+            .unwrap()
+            .save(out.join("subagent-narrow.png"))
+            .unwrap();
+    }
     cx.update(|cx| {
         crate::store::AppSettings::update(cx, |settings| settings.subagents = None).unwrap();
     });
@@ -1931,6 +1972,19 @@ fn parallel_subagents(cx: &mut VisualTestAppContext, faux: &FauxProvider, out: &
         .unwrap()
         .save(out.join("14d-subagents-done.png"))
         .unwrap();
+    if std::env::var("ZP_VISUAL_SCENE").as_deref() == Ok("conversation") {
+        cx.update(|cx| {
+            crate::store::AppSettings::update(cx, |settings| {
+                settings.theme = Some(zp_core::settings::ThemeChoice::Light);
+            })
+            .unwrap();
+        });
+        pump(cx, Duration::from_millis(300));
+        cx.capture_screenshot(any)
+            .unwrap()
+            .save(out.join("subagents-light.png"))
+            .unwrap();
+    }
     cx.update(|cx| {
         crate::store::AppSettings::update(cx, |settings| settings.subagents = None).unwrap();
     });

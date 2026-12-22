@@ -229,6 +229,156 @@ fn turn_line_counts(added: usize, removed: usize, cx: &App) -> Div {
         )
 }
 
+/// A shared label and icon for tool calls in the chat and in a delegated run.
+/// Keep custom tool names verbatim so similarly named integrations remain distinct.
+fn tool_identity(name: &str) -> (&str, &'static [u8]) {
+    match name {
+        "read" => ("Read", include_bytes!("../../../../assets/icons/file.svg")),
+        "edit" => ("Edit", ICON_EDIT),
+        "write" => (
+            "Write",
+            include_bytes!("../../../../assets/icons/compose.svg"),
+        ),
+        "apply_patch" => ("Patch", include_bytes!("../../../../assets/icons/diff.svg")),
+        "bash" => (
+            "Bash",
+            include_bytes!("../../../../assets/icons/square-terminal.svg"),
+        ),
+        "exec_command" => (
+            "Run",
+            include_bytes!("../../../../assets/icons/square-terminal.svg"),
+        ),
+        "write_stdin" => (
+            "Terminal",
+            include_bytes!("../../../../assets/icons/square-terminal.svg"),
+        ),
+        "grep" => (
+            "Search",
+            include_bytes!("../../../../assets/icons/search.svg"),
+        ),
+        "find" => (
+            "Find",
+            include_bytes!("../../../../assets/icons/search.svg"),
+        ),
+        "ls" => (
+            "List",
+            include_bytes!("../../../../assets/icons/folder.svg"),
+        ),
+        "ask" => (
+            "Ask",
+            include_bytes!("../../../../assets/icons/message.svg"),
+        ),
+        _ => (name, include_bytes!("../../../../assets/icons/command.svg")),
+    }
+}
+
+pub(super) fn tool_header(
+    id: ElementId,
+    call: &ToolCall,
+    status: (&'static str, Rgba),
+    change: Option<&RecordedChange>,
+    expanded: bool,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let colors = &cx.theme().colors;
+    let (name, icon) = tool_identity(&call.name);
+    let target = zp_tools::describe_call(&call.name, &call.arguments, 160);
+    let target = expand_tabs(&target, TAB_WIDTH).into_owned();
+    let (label, color) = status;
+    let mono = cx.theme().metrics.mono_font.clone();
+    let shift = baseline_shift(
+        cx,
+        (&ui_font(), px(12.5)),
+        (&gpui::font(mono.clone()), px(12.)),
+    );
+    div()
+        .id(id)
+        .role(gpui::accesskit::Role::Button)
+        .aria_expanded(expanded)
+        .aria_label(format!("{} {target} · {label}", call.name))
+        .tooltip(crate::ui::tooltip(format!("{}  {target}", call.name)))
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2p5()
+        .min_h(px(32.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .hover(|s| s.bg(colors.surface_hover))
+        .child(
+            svg()
+                .data(icon)
+                .size(px(15.))
+                .flex_shrink_0()
+                .text_color(colors.text_muted),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .max_w(px(150.))
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .child(name.to_owned()),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .relative()
+                .top(shift)
+                .font_family(mono)
+                .text_size(px(12.))
+                .text_color(colors.text_muted)
+                .child(target),
+        )
+        .map(|header| {
+            if let Some(change) = change {
+                header.child(turn_line_counts(change.added, change.removed, cx))
+            } else if label == "done" {
+                header.child(
+                    svg()
+                        .data(ICON_CHECK)
+                        .size(px(14.))
+                        .flex_shrink_0()
+                        .text_color(color),
+                )
+            } else {
+                header.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(color)
+                        .flex_shrink_0()
+                        .child(label),
+                )
+            }
+        })
+}
+
+pub(super) fn thinking_label(live: bool, openness: f32, cx: &App) -> Div {
+    let colors = &cx.theme().colors;
+    let tint = if live {
+        colors.accent
+    } else {
+        colors.text_muted
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .text_color(tint)
+        .text_size(px(12.))
+        .child(
+            svg()
+                .data(include_bytes!("../../../../assets/icons/activity.svg"))
+                .size(px(14.))
+                .text_color(tint),
+        )
+        .child(if live { "Thinking…" } else { "Thinking" })
+        .child(disclosure_icon(openness, tint))
+}
+
 pub(super) fn picker_checkmark(selected: bool, color: Rgba) -> Div {
     div().size(px(12.)).flex_shrink_0().when(selected, |slot| {
         slot.child(svg().data(ICON_CHECK).size_full().text_color(color))
@@ -398,6 +548,8 @@ impl ConversationView {
         let footer = row.and_then(|row| self.render_row_footer(ix, row, cx));
         let row = centered(
             div()
+                .id(id("message-row", ix))
+                .group("message-row")
                 .py_1()
                 .flex()
                 .flex_col()
@@ -566,9 +718,7 @@ impl ConversationView {
                 .mt_2()
                 .flex()
                 .flex_col()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(colors.border)
+                .rounded(px(11.))
                 .bg(colors.surface)
                 .overflow_hidden()
                 .child(header)
@@ -601,6 +751,12 @@ impl ConversationView {
             .cursor_pointer()
             .hover(|style| style.bg(colors.surface_hover))
             .tooltip(crate::ui::tooltip(display.clone()))
+            .child(
+                svg()
+                    .data(include_bytes!("../../../../assets/icons/file.svg"))
+                    .size(px(14.))
+                    .text_color(colors.text_muted),
+            )
             .child(
                 div()
                     .flex_1()
@@ -661,8 +817,8 @@ impl ConversationView {
                 completion: Some(completion),
                 ..
             } if !show_progress => time_label(completion.timestamp).map(|time| {
-                if let Some(seconds) = completion.elapsed_seconds {
-                    format!("{time} ({})", format_elapsed(seconds))
+                if let Some(seconds) = completion.elapsed_seconds.filter(|&s| s > 0) {
+                    format!("{time} · {}", format_elapsed(seconds))
                 } else {
                     time
                 }
@@ -678,17 +834,10 @@ impl ConversationView {
                 .child(label)
         });
         if show_progress {
-            // Keep the timestamp in a standard-height slot beside the taller indicator.
             return Some(
-                slot.h(px(38.))
-                    .items_start()
-                    .justify_between()
+                slot.justify_between()
                     .child(self.progress.clone())
-                    .children(
-                        label.map(|label| {
-                            div().h(px(ACTION_SIZE)).flex().items_center().child(label)
-                        }),
-                    )
+                    .children(label)
                     .into_any_element(),
             );
         }
@@ -718,7 +867,15 @@ impl ConversationView {
             Row::Assistant { .. } => (self.transcript.assistant(ix)?.text(), false),
             Row::Notice { .. } => return None,
         };
-        let mut bar = div().flex().items_center().gap_0p5();
+        let mut bar =
+            div()
+                .flex()
+                .items_center()
+                .gap_0p5()
+                .when(self.copied_row != Some(ix), |s| {
+                    s.opacity(0.65)
+                        .group_hover("message-row", |s| s.opacity(1.))
+                });
         if !text.trim().is_empty() {
             let copied = self.copied_row == Some(ix);
             bar = bar.child(
@@ -841,11 +998,18 @@ impl ConversationView {
             .max_w(relative(0.85))
             .flex()
             .flex_col()
-            .gap_0p5()
-            .px_3()
-            .py_2()
-            .rounded(px(10.))
-            .bg(colors.surface)
+            .gap_1()
+            .px_3p5()
+            .py_2p5()
+            .rounded(px(COMPOSER_CARD_RADIUS))
+            .text_size(cx.theme().metrics.font_size + px(1.))
+            .bg(
+                gpui::Hsla::from(colors.accent).opacity(if cx.theme().is_dark {
+                    0.145
+                } else {
+                    0.10
+                }),
+            )
             .child(
                 SelectableText::new(
                     id("user-text", row),
@@ -874,6 +1038,7 @@ impl ConversationView {
             });
         div()
             .debug_selector(move || format!("user-message-{row}"))
+            .pt_2()
             .flex()
             .justify_end()
             .child(bubble)
@@ -914,7 +1079,11 @@ impl ConversationView {
                         (row, block),
                         self.text_selection.clone(),
                     );
-                    column.child(render_markdown(&blocks, &style, &mut ids))
+                    column.child(
+                        div()
+                            .text_size(cx.theme().metrics.font_size + px(1.))
+                            .child(render_markdown(&blocks, &style, &mut ids)),
+                    )
                 }
                 AssistantContent::Thinking(thinking) => column.child(self.render_thinking(
                     row,
@@ -934,7 +1103,11 @@ impl ConversationView {
                             (row, block),
                             self.text_selection.clone(),
                         );
-                        column.child(render_markdown(&blocks, &style, &mut ids))
+                        column.child(
+                            div()
+                                .text_size(cx.theme().metrics.font_size + px(1.))
+                                .child(render_markdown(&blocks, &style, &mut ids)),
+                        )
                     } else {
                         column.child(self.render_tool(row, call, cx))
                     }
@@ -1028,14 +1201,8 @@ impl ConversationView {
                         format!("thinking-{row}").into(),
                         block as u64,
                     ))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_color(colors.text_muted)
-                    .italic()
                     .cursor_pointer()
-                    .child(disclosure_icon(openness.value, colors.text_muted))
-                    .child(if live { "Thinking…" } else { "Thinking" })
+                    .child(thinking_label(live, openness.value, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_thinking_block(row, block, expanded, cx)
                     })),
@@ -1154,7 +1321,6 @@ impl ConversationView {
 
     fn render_tool(&self, row: usize, call: &ToolCall, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let mono = cx.theme().metrics.mono_font.clone();
         let state = self.transcript.tool(&call.id);
         let status = state.map(|state| state.status);
         let is_subagent = super::subagents::is_card(&call.name);
@@ -1198,169 +1364,104 @@ impl ConversationView {
             (Some(ToolStatus::Done), _) => ("done", colors.success),
             (Some(ToolStatus::Error), _) => ("failed", colors.error),
         };
-        let status_label = if let Some(change) = change.as_ref().filter(|_| approval.is_none()) {
-            div()
-                .flex()
-                .gap_1()
-                .child(
-                    div()
-                        .text_color(colors.success)
-                        .child(format!("+{}", change.added)),
-                )
-                .child(
-                    div()
-                        .text_color(colors.error)
-                        .child(format!("−{}", change.removed)),
-                )
-        } else {
-            div().text_color(status_color).child(status_text)
-        };
-
-        // Name, arguments and status mix fonts and sizes; line their baselines up with the
-        // name (fonts place the baseline differently, most visibly on Windows).
-        let ui_font = ui_font();
-        let name_size = cx.theme().metrics.font_size;
-        let small = px(12.);
-        let name_text = (&ui_font, name_size);
-        let mono_font = gpui::font(mono.clone());
-        let mono_shift = baseline_shift(cx, name_text, (&mono_font, small));
-        let small_shift = baseline_shift(cx, name_text, (&ui_font, small));
-
         let call_id = call.id.clone();
-        let header = div()
-            .id(ElementId::Name(format!("tool-{}", call.id).into()))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1p5()
-            .text_size(name_size)
-            .cursor_pointer()
-            .hover(|s| s.bg(colors.surface_hover))
-            .child(disclosure_icon(openness.value, colors.text_muted))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(call.name.clone()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .relative()
-                    .top(mono_shift)
-                    .font_family(mono.clone())
-                    .text_size(small)
-                    .text_color(colors.text_muted)
-                    .child(
-                        expand_tabs(
-                            &zp_tools::describe_call(&call.name, &call.arguments, 160),
-                            TAB_WIDTH,
-                        )
-                        .into_owned(),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .relative()
-                    .top(small_shift)
-                    .text_size(small)
-                    .child(status_label),
-            )
-            .when_some(
-                subagent_status.filter(|status| status.is_active()),
-                |header, _| {
-                    let id = call.id.clone();
-                    header.child(
-                        ghost_button(
-                            ElementId::Name(format!("cancel-subagent-{id}").into()),
-                            "Cancel",
-                            cx,
-                        )
-                        .debug_selector(|| "subagent-cancel".into())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            if let Some(coding) = &this.coding {
-                                coding.cancel_subagent(&id);
-                            }
-                        })),
-                    )
-                },
-            )
-            .when(reverted, |header| {
+        let header = tool_header(
+            ElementId::Name(format!("tool-{}", call.id).into()),
+            call,
+            (status_text, status_color),
+            change.as_ref().filter(|_| approval.is_none()),
+            expanded,
+            cx,
+        )
+        .when_some(
+            subagent_status.filter(|status| status.is_active()),
+            |header, _| {
+                let id = call.id.clone();
                 header.child(
-                    div()
-                        .debug_selector(|| "tool-reverted".into())
-                        .flex_shrink_0()
-                        .relative()
-                        .top(small_shift)
-                        .text_size(small)
-                        .text_color(colors.text_muted)
-                        .child("Reverted"),
-                )
-            })
-            .when_some(change.clone(), |header, change| {
-                let call_id = call.id.clone();
-                header.child(
-                    icon_button(
-                        ElementId::Name(format!("open-diff-{call_id}").into()),
-                        ICON_OPEN_DIFF,
-                        "Open diff",
+                    ghost_button(
+                        ElementId::Name(format!("cancel-subagent-{id}").into()),
+                        "Cancel",
                         cx,
                     )
-                    .debug_selector(|| "tool-open-diff".into())
+                    .debug_selector(|| "subagent-cancel".into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.open_tool_diff(&call_id, &change, cx);
-                    })),
-                )
-            })
-            .when(subagent_changed, |header| {
-                let call_id = call.id.clone();
-                header.child(
-                    icon_button(
-                        ElementId::Name(format!("open-diff-{call_id}").into()),
-                        ICON_OPEN_DIFF,
-                        "Open diff",
-                        cx,
-                    )
-                    .debug_selector(|| "tool-open-diff".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.open_subagent_diff(&call_id, 0, cx);
-                    })),
-                )
-            })
-            .when(revertible, |header| {
-                let call_id = call.id.clone();
-                header.child(
-                    icon_button(
-                        ElementId::Name(format!("revert-tool-{call_id}").into()),
-                        ICON_REVERT,
-                        if is_subagent {
-                            "Revert the subagent's changes"
-                        } else {
-                            "Revert this edit"
-                        },
-                        cx,
-                    )
-                    .debug_selector(|| "tool-revert".into())
-                    .when(self.is_busy(), |button| {
-                        button.opacity(0.4).cursor(gpui::CursorStyle::Arrow)
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        if !this.is_busy() {
-                            this.revert_tool_call(&call_id, window, cx);
+                        if let Some(coding) = &this.coding {
+                            coding.cancel_subagent(&id);
                         }
                     })),
                 )
-            })
-            .on_click(
-                cx.listener(move |this, _, _, cx| this.toggle_tool(&call_id, row, expanded, cx)),
-            );
+            },
+        )
+        .when(reverted, |header| {
+            header.child(
+                div()
+                    .debug_selector(|| "tool-reverted".into())
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .text_color(colors.text_muted)
+                    .child("Reverted"),
+            )
+        })
+        .when_some(change.clone(), |header, change| {
+            let call_id = call.id.clone();
+            header.child(
+                icon_button(
+                    ElementId::Name(format!("open-diff-{call_id}").into()),
+                    ICON_OPEN_DIFF,
+                    "Open diff",
+                    cx,
+                )
+                .debug_selector(|| "tool-open-diff".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_tool_diff(&call_id, &change, cx);
+                })),
+            )
+        })
+        .when(subagent_changed, |header| {
+            let call_id = call.id.clone();
+            header.child(
+                icon_button(
+                    ElementId::Name(format!("open-diff-{call_id}").into()),
+                    ICON_OPEN_DIFF,
+                    "Open diff",
+                    cx,
+                )
+                .debug_selector(|| "tool-open-diff".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_subagent_diff(&call_id, 0, cx);
+                })),
+            )
+        })
+        .when(revertible, |header| {
+            let call_id = call.id.clone();
+            header.child(
+                icon_button(
+                    ElementId::Name(format!("revert-tool-{call_id}").into()),
+                    ICON_REVERT,
+                    if is_subagent {
+                        "Revert the subagent's changes"
+                    } else {
+                        "Revert this edit"
+                    },
+                    cx,
+                )
+                .debug_selector(|| "tool-revert".into())
+                .when(self.is_busy(), |button| {
+                    button.opacity(0.4).cursor(gpui::CursorStyle::Arrow)
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if !this.is_busy() {
+                        this.revert_tool_call(&call_id, window, cx);
+                    }
+                })),
+            )
+        })
+        .child(disclosure_icon(openness.value, colors.text_muted))
+        .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(&call_id, row, expanded, cx)));
 
         let waiting = approval.is_some() || question.is_some();
         let content = collapsible(&openness, || {
@@ -1370,29 +1471,16 @@ impl ConversationView {
         div()
             .flex()
             .flex_col()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(match (status, subagent_status) {
-                (_, Some(SubagentStatus::Cancelled)) => colors.border,
-                (
-                    _,
-                    Some(
-                        SubagentStatus::Truncated
-                        | SubagentStatus::TimedOut
-                        | SubagentStatus::RequestLimit,
-                    ),
-                ) => colors.warning,
-                (Some(ToolStatus::Error), _) => colors.error,
-                _ => colors.border,
+            .rounded(px(10.))
+            .when(expanded || openness.moving || waiting, |s| {
+                s.bg(colors.surface)
             })
-            .bg(colors.surface)
+            .when(waiting, |s| s.border_1().border_color(status_color))
             .overflow_hidden()
-            .when(approval.is_some(), |this| this.border_color(colors.warning))
-            .when(question.is_some(), |this| this.border_color(colors.accent))
             .child(header)
             .children(approval)
             .children(question)
-            .children(content)
+            .when_some(content, |s, body| s.child(div().mx_1().mb_1().child(body)))
             .into_any_element()
     }
 
@@ -1470,8 +1558,7 @@ impl ConversationView {
             div()
                 .px_3()
                 .py_2()
-                .border_t_1()
-                .border_color(colors.border)
+                .rounded(px(7.))
                 .bg(colors.code_background)
                 .font_family(mono)
                 .text_size(px(12.))
@@ -2694,6 +2781,10 @@ impl ConversationView {
                         "Describe what to plan…"
                     } else if self.running {
                         "Queue a message… (sent after the current step)"
+                    } else if !start && self.composer_input_width.get() < 260. {
+                        "Message ZP… (/, $, @, !)"
+                    } else if !start && self.composer_input_width.get() < 390. {
+                        "(/ commands, $ skills, @ files, ! shell)"
                     } else {
                         "Message ZP… (/ commands, $ skills, @ files, ! shell)"
                     })
@@ -3009,6 +3100,12 @@ impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.text_selection.begin_frame();
         self.subagent_selection.begin_frame();
+        let run_only = self.subagent_overlay && !self.subagent_tabs.is_empty();
+        if run_only && self.composer_focus(cx).is_focused(window) {
+            // Keyboard input must not go to the composer behind a full-width run.
+            let focus = self.subagent_focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
         let display = AppSettings::transcript(cx);
         if display != self.display {
             // Blocks may have opened or closed: measure the rows again.
@@ -3119,6 +3216,7 @@ impl Render for ConversationView {
             .flex_row()
             .child(
                 div()
+                    .when(run_only, |s| s.hidden())
                     .relative()
                     .flex_1()
                     .min_w_0()
@@ -3139,7 +3237,29 @@ impl Render for ConversationView {
                     .when(self.tree_open, |this| this.child(self.render_tree(cx)))
                     .children(self.review_model_picker.clone()),
             )
-            // What the opened subagents did, beside the conversation.
+            // Use the actual pane width, including when a split or sidebar is resized.
+            .when(!self.subagent_tabs.is_empty(), |s| {
+                let overlay = self.subagent_overlay;
+                let view = cx.entity().downgrade();
+                s.child(
+                    canvas(
+                        move |bounds, _, cx| {
+                            let narrow = bounds.size.width < px(super::subagents::MIN_SPLIT_WIDTH);
+                            if narrow != overlay {
+                                cx.defer(move |cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.subagent_overlay = narrow;
+                                        cx.notify();
+                                    });
+                                });
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             .children(self.render_subagent_panel(cx))
             .map(|this| {
                 // The task list opening or closing above the composer.
@@ -3185,7 +3305,7 @@ impl ConversationView {
             .relative()
             .w_full()
             .flex_shrink_0()
-            .pb_3()
+            .pb(px(crate::ui::COMPOSER_BOTTOM_INSET))
             .bg(colors.background)
             .child(
                 div()

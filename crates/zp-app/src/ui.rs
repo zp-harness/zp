@@ -16,6 +16,8 @@ pub const CUSTOM_TITLE_BAR: bool = cfg!(target_os = "macos");
 pub const COMPOSER_CARD_RADIUS: f32 = 13.;
 /// Minimum text area height for conversation and commit editors.
 pub const COMPOSER_MIN_HEIGHT: f32 = 44.;
+/// Space between the floating composer and the workspace bottom.
+pub const COMPOSER_BOTTOM_INSET: f32 = 12.;
 /// Session header and Changes mode switch start at the top of the workspace.
 pub const PANEL_HEADER_HEIGHT: f32 = 34.;
 /// Height of the combined tab and title row in project windows.

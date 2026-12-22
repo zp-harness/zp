@@ -108,27 +108,31 @@ impl Render for RunProgress {
         let elapsed = format_elapsed(self.seconds);
         div()
             .id("run-progress")
-            .h(px(38.))
-            .w(px(160.))
+            .h(px(24.))
             .flex()
-            .flex_col()
+            .items_center()
+            .gap_2()
             .child(
                 div()
                     .h(px(20.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(3.))
                     .children((0..3usize).map(|index| {
-                        div().size(px(6.)).rounded_full().bg(color).with_animation(
-                            ("loading-dot", index),
-                            Animation::new(Duration::from_millis(1200)).repeat_synced(),
-                            move |dot, t| {
-                                let phase = (t - index as f32 / 3.0).rem_euclid(1.0);
-                                let wave = (phase * std::f32::consts::TAU).cos() * 0.5 + 0.5;
-                                dot.opacity(0.25 + 0.75 * wave)
-                            },
-                        )
+                        div()
+                            .size(px(4.))
+                            .rounded_full()
+                            .bg(cx.theme().colors.accent)
+                            .with_animation(
+                                ("loading-dot", index),
+                                Animation::new(Duration::from_millis(1200)).repeat_synced(),
+                                move |dot, t| {
+                                    let phase = (t - index as f32 / 3.0).rem_euclid(1.0);
+                                    let wave = (phase * std::f32::consts::TAU).cos() * 0.5 + 0.5;
+                                    dot.opacity(0.25 + 0.75 * wave)
+                                },
+                            )
                     })),
             )
             .child(
@@ -139,9 +143,9 @@ impl Render for RunProgress {
                     .line_height(px(18.))
                     .text_color(color)
                     .child(if self.paused {
-                        format!("{elapsed} (paused)")
+                        format!("Paused · {elapsed}")
                     } else {
-                        elapsed
+                        format!("Working · {elapsed}")
                     }),
             )
     }

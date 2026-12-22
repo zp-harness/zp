@@ -704,10 +704,14 @@ impl PrelayoutState {
 
                 // The layout engine can measure at several widths in one frame.
                 // Reuse a size only if its document is still the one stored for paint.
-                let previous_layout = &self.state.read(cx).layout_data.state;
+                let layout = &self.state.read(cx).layout_data;
+                let previous_layout = &layout.state;
                 if let Some(size) = previous_layout.size
                     && truncate_width.is_none()
                     && self.storage_version == previous_layout.last_seen_storage_version
+                    // A new placeholder does not change the empty storage's version.
+                    && (!self.show_placeholder
+                        || layout.document.as_ref().is_some_and(|doc| doc.text == text))
                     && previous_layout.options == options
                     && previous_layout.highlights == self.highlights
                 {

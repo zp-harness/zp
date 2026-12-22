@@ -22,6 +22,7 @@ works at the caret, not only at the end of the text).
 `EditableTextElement` checks the current layout cache on each measurement. The layout engine
 can measure the field at several widths in one frame. A cache hit must match the document
 currently stored for painting so that redraws keep the same wrapping at the same width.
+Empty fields also compare the placeholder text, which can change without a storage edit.
 
 If official GPUI gains a built-in editable text element in the future, check whether it
 covers these behaviors before removing this directory.

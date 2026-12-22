@@ -317,6 +317,9 @@ pub struct ConversationView {
     /// Subagent runs open in the side panel (their `subagent` call IDs) and the shown one.
     subagent_tabs: Vec<String>,
     subagent_tab: usize,
+    subagent_tab_scroll: ScrollHandle,
+    /// Use a drawer when a side-by-side run would squeeze the conversation.
+    subagent_overlay: bool,
     subagent_scroll: ScrollHandle,
     /// Text selection and focus of the side panel.
     subagent_selection: TextSelection,
@@ -383,6 +386,8 @@ impl ConversationView {
         let mut this = Self {
             subagent_tabs: Vec::new(),
             subagent_tab: 0,
+            subagent_tab_scroll: ScrollHandle::new(),
+            subagent_overlay: false,
             subagent_scroll: ScrollHandle::new(),
             subagent_selection: TextSelection::new(subagent_focus.clone()),
             subagent_focus,

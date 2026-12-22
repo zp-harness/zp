@@ -1,5 +1,5 @@
 //! Subagents in the transcript: the subagent calls of one response as a grid of cards in
-//! a "Subagents" frame, and a side panel with a tab per opened run that shows what the
+//! the conversation, and a side panel with a tab per opened run that shows what the
 //! subagent did (its task, thinking, answers and tool calls) like the main transcript.
 
 use std::collections::HashMap;
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, ClipboardItem, Context, DispatchPhase, ElementId,
-    FontWeight, IntoElement, MouseButton, Rgba, SharedString, div, prelude::*, px,
+    FontWeight, IntoElement, MouseButton, Rgba, SharedString, div, prelude::*, px, svg,
 };
 use zp_agent::AgentMessage;
 use zp_ai::{AssistantContent, AssistantMessage, Message, StopReason, ToolCall, ToolResultMessage};
@@ -19,7 +19,7 @@ use super::ConversationView;
 use super::disclosure::collapsible;
 use super::render::{
     ICON_OPEN_DIFF, ICON_REVERT, INLINE_DIFF_ROWS, OUTPUT_PREVIEW_LINES, ghost_button, icon_button,
-    id, styled_file_text, subagent_stats, wrappable_error,
+    id, styled_file_text, subagent_stats, thinking_label, tool_header, wrappable_error,
 };
 use super::transcript::ToolStatus;
 use crate::diff_view::{DiffColors, Gutters, render_unified_row};
@@ -29,7 +29,9 @@ use crate::theme::ActiveTheme;
 use crate::ui::{TAB_WIDTH, TERMINAL_TAB_WIDTH, disclosure_icon, expand_tabs};
 
 /// Width of the side panel with subagent runs.
-pub(super) const PANEL_WIDTH: f32 = 460.0;
+const PANEL_WIDTH: f32 = 460.0;
+/// Leave at least 360 px for the conversation when showing a run alongside it.
+pub(super) const MIN_SPLIT_WIDTH: f32 = 720.;
 /// Cards narrower than this wrap to the next row.
 const CARD_MIN_WIDTH: f32 = 210.0;
 
@@ -53,6 +55,7 @@ impl ConversationView {
                 self.subagent_tab = self.subagent_tabs.len() - 1;
             }
         }
+        self.subagent_tab_scroll.scroll_to_item(self.subagent_tab);
         // Start at the newest step.
         self.subagent_scroll.scroll_to_bottom();
         cx.notify();
@@ -66,6 +69,7 @@ impl ConversationView {
         if self.subagent_tab >= index && self.subagent_tab > 0 {
             self.subagent_tab -= 1;
         }
+        self.subagent_tab_scroll.scroll_to_item(self.subagent_tab);
         self.subagent_scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -109,20 +113,20 @@ impl ConversationView {
         let status = self.transcript.tool(&call.id).map(|state| state.status);
         let report = self.subagent_report(&call.id).map(|report| report.status);
         let (label, color) = match (status, report) {
-            _ if self.has_approval(&call.id) => ("awaiting approval", colors.warning),
-            _ if self.is_reviewing(&call.id) => ("reviewing…", colors.accent),
-            (_, Some(SubagentStatus::Running)) => ("running…", colors.accent),
-            (_, Some(SubagentStatus::Failed)) => ("failed", colors.error),
-            (_, Some(SubagentStatus::Queued)) => ("queued", colors.text_muted),
-            (_, Some(SubagentStatus::Truncated)) => ("truncated", colors.warning),
-            (_, Some(SubagentStatus::Cancelled)) => ("cancelled", colors.text_muted),
-            (_, Some(SubagentStatus::TimedOut)) => ("timed out", colors.warning),
-            (_, Some(SubagentStatus::RequestLimit)) => ("request limit", colors.warning),
-            (None, _) if !self.is_busy() => ("interrupted", colors.text_muted),
-            (None, _) => ("pending", colors.text_muted),
-            (Some(ToolStatus::Running), _) => ("running…", colors.accent),
-            (Some(ToolStatus::Done), _) => ("done", colors.success),
-            (Some(ToolStatus::Error), _) => ("failed", colors.error),
+            _ if self.has_approval(&call.id) => ("Awaiting approval", colors.warning),
+            _ if self.is_reviewing(&call.id) => ("Reviewing…", colors.accent),
+            (_, Some(SubagentStatus::Running)) => ("Running", colors.accent),
+            (_, Some(SubagentStatus::Failed)) => ("Failed", colors.error),
+            (_, Some(SubagentStatus::Queued)) => ("Queued", colors.text_muted),
+            (_, Some(SubagentStatus::Truncated)) => ("Truncated", colors.warning),
+            (_, Some(SubagentStatus::Cancelled)) => ("Cancelled", colors.text_muted),
+            (_, Some(SubagentStatus::TimedOut)) => ("Timed out", colors.warning),
+            (_, Some(SubagentStatus::RequestLimit)) => ("Request limit", colors.warning),
+            (None, _) if !self.is_busy() => ("Interrupted", colors.text_muted),
+            (None, _) => ("Pending", colors.text_muted),
+            (Some(ToolStatus::Running), _) => ("Running", colors.accent),
+            (Some(ToolStatus::Done), _) => ("Done", colors.success),
+            (Some(ToolStatus::Error), _) => ("Failed", colors.error),
         };
         SubagentState {
             label,
@@ -164,7 +168,7 @@ impl ConversationView {
 
     // ----- the cards in the transcript -----------------------------------------------
 
-    /// The subagent calls of the response in row `row`, as cards in a "Subagents" frame,
+    /// The subagent calls of the response in row `row`, as cards,
     /// with any questions for them below.
     pub(super) fn render_subagent_group(
         &self,
@@ -183,6 +187,7 @@ impl ConversationView {
             (count, 0) => format!("{count} tasks"),
             (count, running) => format!("{running} of {count} running"),
         };
+        let multiple = calls.len() > 1;
         let cards = calls
             .iter()
             .zip(states)
@@ -218,20 +223,24 @@ impl ConversationView {
             .flex()
             .flex_col()
             .gap_2()
-            .p_2()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(colors.border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_1()
-                    .text_size(px(12.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Subagents"))
-                    .child(div().text_color(colors.text_muted).child(summary)),
-            )
+            .py_1()
+            .when(multiple, |group| {
+                group.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .child(
+                            svg()
+                                .data(include_bytes!("../../../../assets/icons/session-tree.svg"))
+                                .size(px(15.))
+                                .text_color(colors.text_muted),
+                        )
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Subagents"))
+                        .child(div().text_color(colors.text_muted).child(summary)),
+                )
+            })
             .child(div().flex().flex_wrap().gap_2().children(cards))
             .children(approvals)
             .into_any_element()
@@ -246,7 +255,6 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let mono = cx.theme().metrics.mono_font.clone();
         let report = self.subagent_report(&call.id);
         let task = call.arguments["task"].as_str().unwrap_or_default().trim();
         let shown = self.subagent_tabs.get(self.subagent_tab) == Some(&call.id);
@@ -256,11 +264,11 @@ impl ConversationView {
         let revertible = changed && !reverted && !log.tool_revert_targets(&call.id).is_empty();
         let files = self.subagent_files(&call.id);
         let model = report.as_ref().map(|report| {
-            let model = model_label(&report.model, false);
+            let model = crate::ui::model_display_name(&report.model);
             if report.writes {
                 format!("{model} · can edit & run")
             } else {
-                model
+                model.to_owned()
             }
         });
         // While it works: what it does now; then what the run took.
@@ -281,22 +289,34 @@ impl ConversationView {
                         .debug_selector(|| "subagent-activity".into())
                         .min_w_0()
                         .truncate()
-                        .font_family(mono.clone())
-                        .text_size(px(11.))
-                        .text_color(colors.text_muted)
+                        .text_size(px(11.5))
+                        .text_color(colors.accent)
                         .child(expand_tabs(&now, TAB_WIDTH).into_owned())
                         .into_any_element(),
                 )
             } else {
-                subagent_stats(report).map(|stats| {
+                let count = report.step_count;
+                let mut parts = Vec::new();
+                if count > 0 {
+                    parts.push(format!(
+                        "{count} tool call{}",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                }
+                if report.elapsed_ms < 1000 && count == 0 {
+                    parts.push("<1s".to_owned());
+                } else if report.elapsed_ms >= 1000 {
+                    parts.push(super::progress::format_elapsed(report.elapsed_ms / 1000));
+                }
+                Some(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(11.))
+                        .text_size(px(11.5))
                         .text_color(colors.text_muted)
-                        .child(stats)
-                        .into_any_element()
-                })
+                        .child(parts.join(" · "))
+                        .into_any_element(),
+                )
             }
         });
         let changes = (!files.is_empty()).then(|| {
@@ -331,7 +351,7 @@ impl ConversationView {
             .flex_shrink_0()
             .rounded_full()
             .bg(state.color);
-        let dot = if state.active {
+        let dot = if state.active && !cx.reduce_motion() {
             dot.with_animation(
                 ElementId::Name(format!("subagent-dot-{}", call.id).into()),
                 Animation::new(Duration::from_millis(1200)).repeat(),
@@ -348,16 +368,25 @@ impl ConversationView {
             .debug_selector(move || format!("subagent-card-{index}"))
             .flex_grow(1.)
             .flex_basis(px(CARD_MIN_WIDTH))
-            .min_w(px(CARD_MIN_WIDTH))
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap_1()
-            .px_2p5()
-            .py_2()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(if shown { colors.accent } else { colors.border })
-            .bg(colors.surface)
+            .gap_1p5()
+            .px_3()
+            .py_2p5()
+            .rounded(px(11.))
+            .bg(if shown {
+                gpui::Hsla::from(colors.accent).opacity(0.13)
+            } else {
+                colors.surface.into()
+            })
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(format!(
+                "{} · {} · {task}",
+                self.subagent_name(&call.id),
+                state.label
+            ))
+            .tooltip(crate::ui::tooltip(format!("Open run · {task}")))
             .cursor_pointer()
             .hover(|s| s.bg(colors.surface_hover))
             .child(
@@ -366,15 +395,27 @@ impl ConversationView {
                     .items_center()
                     .gap_1p5()
                     .min_w_0()
-                    .child(dot)
+                    .child(
+                        svg()
+                            .data(include_bytes!("../../../../assets/icons/session-tree.svg"))
+                            .size(px(14.))
+                            .flex_shrink_0()
+                            .text_color(if shown {
+                                colors.accent
+                            } else {
+                                colors.text_muted
+                            }),
+                    )
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(12.))
+                            .text_size(px(12.5))
                             .child(self.subagent_name(&call.id)),
                     )
+                    .child(dot)
                     .child(
                         div()
                             .flex_shrink_0()
@@ -382,7 +423,6 @@ impl ConversationView {
                             .text_color(state.color)
                             .child(state.label),
                     )
-                    .child(div().flex_1())
                     .when(changed, |header| {
                         let id = call.id.clone();
                         header.child(
@@ -445,19 +485,40 @@ impl ConversationView {
             .when(!task.is_empty(), |card| {
                 card.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(13.))
                         .line_clamp(2)
                         .child(task.to_owned()),
                 )
             })
-            .children(model.map(|model| {
+            .child(div().flex_1())
+            .child(
                 div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(11.))
-                    .text_color(colors.text_muted)
-                    .child(model)
-            }))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .children(model.map(|model| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(colors.text_muted)
+                            .child(model)
+                    }))
+                    .child(
+                        svg()
+                            .data(include_bytes!(
+                                "../../../../assets/icons/square-arrow-out-up-right.svg"
+                            ))
+                            .flex_shrink_0()
+                            .size(px(12.))
+                            .text_color(if shown {
+                                colors.accent
+                            } else {
+                                colors.text_muted
+                            }),
+                    ),
+            )
             .children(detail)
             .children(changes)
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -493,16 +554,16 @@ impl ConversationView {
                     .id(id("subagent-tab", index))
                     .debug_selector(move || format!("subagent-tab-{index}"))
                     .group(SharedString::from(format!("subagent-tab-{index}")))
-                    .h_full()
+                    .h(px(29.))
                     .flex()
                     .items_center()
                     .gap_1p5()
                     .flex_shrink_0()
-                    .max_w(px(200.))
+                    .max_w(px(175.))
                     .pl_2()
                     .pr_1()
-                    .border_r_1()
-                    .border_color(colors.border)
+                    .rounded(px(7.))
+                    .tooltip(crate::ui::tooltip(task))
                     .cursor_pointer()
                     .text_size(px(12.))
                     .when(selected, |tab| tab.bg(colors.background))
@@ -521,7 +582,7 @@ impl ConversationView {
                         div()
                             .min_w_0()
                             .truncate()
-                            .child(format!("{} · {task}", self.subagent_name(call_id))),
+                            .child(self.subagent_name(call_id)),
                     )
                     .child(
                         div()
@@ -534,13 +595,17 @@ impl ConversationView {
                             .text_color(colors.text_muted)
                             .hover(|s| s.bg(colors.surface_hover).text_color(colors.text))
                             .child("×")
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.close_subagent_run(index, cx);
+                                if this.subagent_overlay && this.subagent_tabs.is_empty() {
+                                    this.focus_composer(window, cx);
+                                }
                             })),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.subagent_tab = index;
+                        this.subagent_tab_scroll.scroll_to_item(index);
                         this.subagent_scroll.scroll_to_bottom();
                         cx.notify();
                     }))
@@ -566,14 +631,22 @@ impl ConversationView {
                 .debug_selector(|| "subagent-panel".into())
                 .key_context("SubagentRun")
                 .track_focus(&self.subagent_focus)
-                .w(px(PANEL_WIDTH))
+                .map(|panel| {
+                    if self.subagent_overlay {
+                        panel.absolute().inset_0().w_full().occlude()
+                    } else {
+                        panel
+                            .w(px(PANEL_WIDTH))
+                            .max_w(gpui::relative(0.5))
+                            .border_l_1()
+                            .border_color(colors.border)
+                    }
+                })
                 .h_full()
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .bg(colors.surface)
-                .border_l_1()
-                .border_color(colors.border)
+                .bg(colors.background)
                 .on_action(cx.listener(
                     |this, _: &gpui_elements::editable_text::actions::Copy, window, cx| {
                         if this.subagent_selection.is_focused(window)
@@ -601,12 +674,12 @@ impl ConversationView {
                 ))
                 .child(
                     div()
-                        .h(px(34.))
+                        .h(px(46.))
+                        .px_2()
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .border_b_1()
-                        .border_color(colors.border)
+                        .bg(colors.surface)
                         .child(
                             div()
                                 .id("subagent-tabs")
@@ -614,19 +687,36 @@ impl ConversationView {
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
+                                .items_center()
+                                .gap_1()
                                 .overflow_x_scroll()
+                                .track_scroll(&self.subagent_tab_scroll)
                                 .children(tabs),
                         )
                         .child(
-                            ghost_button("close-subagent-panel", "Close", cx)
-                                .debug_selector(|| "subagent-panel-close".into())
-                                .mx_1()
-                                .flex_shrink_0()
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            crate::ui::icon_button(
+                                "close-subagent-panel",
+                                if self.subagent_overlay {
+                                    include_bytes!("../../../../assets/icons/x.svg")
+                                } else {
+                                    include_bytes!("../../../../assets/icons/panel-right.svg")
+                                },
+                                "Close subagent panel",
+                                cx,
+                            )
+                            .debug_selector(|| "subagent-panel-close".into())
+                            .mx_1()
+                            .flex_shrink_0()
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.subagent_tabs.clear();
                                     this.subagent_tab = 0;
+                                    if this.subagent_overlay {
+                                        this.focus_composer(window, cx);
+                                    }
                                     cx.notify();
-                                })),
+                                },
+                            )),
                         ),
                 )
                 .child(self.render_run_summary(&active, cx))
@@ -638,11 +728,11 @@ impl ConversationView {
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&self.subagent_scroll)
-                        .px_3()
-                        .py_2()
+                        .px_4()
+                        .py_3()
                         .flex()
                         .flex_col()
-                        .gap_2()
+                        .gap_3()
                         .children(body),
                 )
                 .into_any_element(),
@@ -653,17 +743,6 @@ impl ConversationView {
     fn render_run_summary(&self, call_id: &str, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let report = self.subagent_report(call_id);
-        let model = report.as_ref().map(|report| {
-            let model = match &report.profile {
-                Some(profile) => format!("{profile} · {}", model_label(&report.model, true)),
-                None => model_label(&report.model, true),
-            };
-            if report.writes {
-                format!("{model} · can edit files and run commands")
-            } else {
-                model
-            }
-        });
         let stats = report.as_ref().and_then(subagent_stats);
         div()
             .debug_selector(|| "subagent-run-summary".into())
@@ -671,13 +750,52 @@ impl ConversationView {
             .flex()
             .flex_col()
             .gap_1()
-            .px_3()
-            .py_2()
+            .px_4()
+            .py_3()
             .border_b_1()
             .border_color(colors.border)
             .text_size(px(12.))
-            .children(model.map(|model| div().text_color(colors.text_muted).child(model)))
-            .children(stats.map(|stats| div().text_color(colors.text_muted).child(stats)))
+            .when_some(report, |summary, report| {
+                let access = if report.writes {
+                    "Can edit & run"
+                } else {
+                    "Read only"
+                };
+                summary.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .flex_1()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(report.model),
+                        )
+                        .child(
+                            svg()
+                                .data(include_bytes!("../../../../assets/icons/shield.svg"))
+                                .size(px(13.))
+                                .flex_shrink_0()
+                                .text_color(colors.text_muted),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .text_color(colors.text_muted)
+                                .child(access),
+                        ),
+                )
+            })
+            .children(stats.map(|stats| {
+                div()
+                    .text_size(px(11.5))
+                    .text_color(colors.text_muted)
+                    .child(stats)
+            }))
             .children(self.render_subagent_changed_files(call_id, cx))
             .into_any_element()
     }
@@ -725,10 +843,10 @@ impl ConversationView {
                             .debug_selector(|| "subagent-run-task".into())
                             .px_2p5()
                             .py_2()
-                            .rounded(px(6.))
-                            .bg(colors.code_background)
-                            .text_size(px(12.))
-                            .text_color(colors.text_muted)
+                            .rounded(px(10.))
+                            .bg(gpui::Hsla::from(colors.accent).opacity(0.10))
+                            .text_size(px(13.))
+                            .text_color(colors.text)
                             .whitespace_normal()
                             .child(text.trim().to_owned())
                             .into_any_element(),
@@ -882,15 +1000,8 @@ impl ConversationView {
             .child(
                 div()
                     .id(ElementId::Name(key.clone().into()))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(12.))
-                    .text_color(colors.text_muted)
-                    .italic()
                     .cursor_pointer()
-                    .child(disclosure_icon(openness.value, colors.text_muted))
-                    .child(if live { "Thinking…" } else { "Thinking" })
+                    .child(thinking_label(live, openness.value, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.run_expanded.insert(key.clone(), !expanded);
                         cx.notify();
@@ -911,7 +1022,6 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let mono = cx.theme().metrics.mono_font.clone();
         let key = format!("run-tool/{parent}/{}", call.id);
         let partial = log.running.get(&call.id);
         let (status, status_color) = match (result, partial) {
@@ -985,80 +1095,26 @@ impl ConversationView {
             .debug_selector(|| "subagent-run-tool".into())
             .flex()
             .flex_col()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(if failed { colors.error } else { colors.border })
+            .rounded(px(10.))
+            .when(expanded || openness.moving, |s| s.bg(colors.surface))
             .overflow_hidden()
             .child(
-                div()
-                    .id(ElementId::Name(key.into()))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2p5()
-                    .py_1()
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(colors.surface_hover))
-                    .child(disclosure_icon(openness.value, colors.text_muted))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(call.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono)
-                            .text_size(px(11.))
-                            .text_color(colors.text_muted)
-                            .child(
-                                expand_tabs(
-                                    &zp_tools::describe_call(&call.name, &call.arguments, 160),
-                                    TAB_WIDTH,
-                                )
-                                .into_owned(),
-                            ),
-                    )
-                    .child(match &change {
-                        Some(change) => div()
-                            .flex_shrink_0()
-                            .flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_color(colors.success)
-                                    .child(format!("+{}", change.added)),
-                            )
-                            .child(
-                                div()
-                                    .text_color(colors.error)
-                                    .child(format!("−{}", change.removed)),
-                            ),
-                        None => div()
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .text_color(status_color)
-                            .child(status),
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.run_expanded.insert(toggle_key.clone(), !expanded);
-                        cx.notify();
-                    })),
+                tool_header(
+                    ElementId::Name(key.into()),
+                    call,
+                    (status, status_color),
+                    change.as_ref(),
+                    expanded,
+                    cx,
+                )
+                .child(disclosure_icon(openness.value, colors.text_muted))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.run_expanded.insert(toggle_key.clone(), !expanded);
+                    cx.notify();
+                })),
             )
-            .children(body)
+            .when_some(body, |s, body| s.child(div().mx_1().mb_1().child(body)))
             .into_any_element()
-    }
-}
-
-fn model_label(model: &str, full: bool) -> String {
-    if full {
-        model.to_owned()
-    } else {
-        crate::ui::model_display_name(model).to_owned()
     }
 }
 

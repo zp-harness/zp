@@ -1723,7 +1723,11 @@ impl GitPanel {
                                 .w_full()
                                 .when(maximized, |this| this.h_full())
                                 .when(!maximized, |this| {
-                                    this.min_h(px(COMPOSER_MIN_HEIGHT)).max_h(px(220.))
+                                    // The chat composer sits 12px above the workspace bottom.
+                                    this.min_h(px(
+                                        COMPOSER_MIN_HEIGHT + crate::ui::COMPOSER_BOTTOM_INSET
+                                    ))
+                                    .max_h(px(220.))
                                 })
                                 .overflow_y_scroll()
                                 .pl_3()
