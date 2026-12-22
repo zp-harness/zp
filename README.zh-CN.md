@@ -18,7 +18,7 @@
 
 *安装包体积约 18–24 MB，安装后的可执行文件仅 30–45 MB。*
 
-<img width="100%" alt="Home" src="https://github.com/user-attachments/assets/5f866736-78cc-45ea-ab44-5d04debe5004" />
+<img width="100%" alt="Home" src="https://github.com/user-attachments/assets/6bf63c7c-cd1e-4b98-8765-bc5de896e1f2" />
 
 *超小体积、极低开销、零追踪器、拒绝臃肿——这就是 ZP 的设计哲学。*
 

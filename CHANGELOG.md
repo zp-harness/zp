@@ -1,3 +1,20 @@
+## v0.2.0 23 Dec 2026
+
+#### Local agents & ACP
+
+- Use Antigravity CLI (`agy`) for a main conversation or a subagent task profile through the Agent Client Protocol (ACP). Sign in with `agy acp --login`, then choose **Settings → Providers → Add Provider → Local agent · ACP** to discover available models.
+- **Upgrading from Third Harness** — ZP migrates enabled `agy` configurations to Providers, keeping the executable path, sandbox setting and model list. ZP updates `agy` task profiles to use `agy/<model>` IDs. The old write modes no longer grant permissions.
+- `agy` manages its own context and tools. ZP forwards the current message or delegated task without adding its system prompt, expanding skills or sending tool definitions. Permission requests appear in the conversation.
+
+#### Settings & subagents
+
+- Press `⌘F` / `Ctrl+F` in Settings to find a page by name or keyword. Press Enter to open the first match.
+- In **Settings → Subagents**, compare profiles in a table, choose the default and toggle **Edit & run** for each profile. Open **Edit** to change a profile’s purpose, model or thinking level.
+
+#### Workspace & conversations
+
+- New UI.
+
 ## v0.1.3 13 Dec 2026
 
 #### Command sandbox & approvals
