@@ -346,6 +346,9 @@ fn apply_base_url_overrides(models: &mut Models) {
         .providers()
         .iter()
         .filter_map(|provider| {
+            if matches!(provider.api_endpoint(), Some((zp_ai::Api::Acp, _))) {
+                return None;
+            }
             let var = format!(
                 "ZP_BASE_URL_{}",
                 provider.id().to_uppercase().replace('-', "_")

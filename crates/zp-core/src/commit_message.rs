@@ -79,14 +79,14 @@ pub fn commit_model(
     configured: Option<&str>,
     fallback: Option<&Model>,
 ) -> Result<Model, NoCommitModel> {
-    let usable = |spec: &str| {
-        models
-            .find(spec)
-            .filter(|model| models.resolve_auth(&model.provider).is_some())
-    };
     match configured {
-        Some(spec) => usable(spec).ok_or_else(|| NoCommitModel::Unavailable(spec.to_owned())),
-        None => fallback.cloned().ok_or(NoCommitModel::None),
+        Some(spec) => models
+            .inference_model(spec)
+            .ok_or_else(|| NoCommitModel::Unavailable(spec.to_owned())),
+        None => fallback
+            .filter(|model| model.api != zp_ai::Api::Acp)
+            .cloned()
+            .ok_or(NoCommitModel::None),
     }
 }
 
@@ -184,6 +184,9 @@ pub async fn generate_commit_message(
     model: &Model,
     amend: bool,
 ) -> anyhow::Result<String> {
+    if model.api == zp_ai::Api::Acp {
+        bail!("ACP agents cannot generate commit messages in the background");
+    }
     let repo = crate::git::repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     let buffer = git_buffer(&repo, cwd, amend);
     if buffer.trim().is_empty() {

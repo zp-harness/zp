@@ -3,7 +3,6 @@
 //! and applied to the running app at once.
 
 mod about;
-mod harness;
 mod jev;
 mod keybindings;
 mod mcp;
@@ -21,7 +20,7 @@ use zp_ai::{CacheRetention, ThinkingLevel};
 use zp_core::permissions::{NetworkAccess, PermissionMode, ReviewBackend};
 use zp_core::settings::{BlockDisplay, PanelSide, ThemeChoice, TranscriptSettings};
 
-use crate::review_model_picker::{ReviewModelEvent, ReviewModelPicker};
+use crate::review_model_picker::{Purpose, ReviewModelEvent, ReviewModelPicker};
 use crate::store::{AppModels, AppSettings};
 use crate::theme::ActiveTheme;
 use crate::ui::{CUSTOM_TITLE_BAR, checkbox, title_bar};
@@ -29,14 +28,6 @@ use crate::ui::{CUSTOM_TITLE_BAR, checkbox, title_bar};
 #[cfg(test)]
 pub use providers::EndpointTest;
 pub use providers::ProviderDialog;
-
-/// The external models pickers offer (tests).
-#[cfg(all(test, unix))]
-pub(crate) fn external_models_for_tests(
-    cx: &mut App,
-) -> Vec<crate::review_model_picker::ExternalModel> {
-    harness::external_models(cx)
-}
 
 const SETTINGS_SIZE: (f32, f32) = (980.0, 700.0);
 const SETTINGS_MIN_SIZE: (f32, f32) = (720.0, 480.0);
@@ -50,7 +41,6 @@ pub enum Page {
     Providers,
     Permissions,
     Subagents,
-    ThirdHarness,
     Appearance,
     Keybindings,
     Mcp,
@@ -58,14 +48,13 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::General,
         Self::Models,
         Self::Providers,
         Self::Mcp,
         Self::Permissions,
         Self::Subagents,
-        Self::ThirdHarness,
         Self::Appearance,
         Self::Keybindings,
         Self::About,
@@ -78,7 +67,6 @@ impl Page {
             Self::Providers => "Providers",
             Self::Permissions => "Permissions",
             Self::Subagents => "Subagents",
-            Self::ThirdHarness => "Third Harness",
             Self::Appearance => "Appearance",
             Self::Keybindings => "Keybindings",
             Self::Mcp => "MCP Servers",
@@ -171,7 +159,6 @@ pub struct SettingsWindow {
     allow_commands: Entity<EditableTextState>,
     directories: Entity<EditableTextState>,
     subagent_form: subagents::SubagentForm,
-    harnesses: harness::HarnessState,
     // Keybindings
     recording: Option<&'static str>,
     _interceptor: Option<Subscription>,
@@ -294,7 +281,6 @@ impl SettingsWindow {
             allow_commands,
             directories,
             subagent_form,
-            harnesses: harness::HarnessState::default(),
             recording: None,
             _interceptor: None,
             focus_handle,
@@ -378,11 +364,10 @@ impl SettingsWindow {
             let models = &cx.global::<AppModels>().models;
             match permissions.review_backend.unwrap_or_default() {
                 ReviewBackend::Llm
-                    if !permissions.review_model.as_deref().is_some_and(|spec| {
-                        models
-                            .find(spec)
-                            .is_some_and(|model| models.resolve_auth(&model.provider).is_some())
-                    }) =>
+                    if !permissions
+                        .review_model
+                        .as_deref()
+                        .is_some_and(|spec| models.inference_model(spec).is_some()) =>
                 {
                     self.open_review_model_picker(true, window, cx);
                     return;
@@ -435,10 +420,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) {
         let models = &cx.global::<AppModels>().models;
-        let result = if !models
-            .find(spec)
-            .is_some_and(|model| models.resolve_auth(&model.provider).is_some())
-        {
+        let result = if models.inference_model(spec).is_none() {
             Err(anyhow::anyhow!("unavailable review model `{spec}`"))
         } else {
             AppSettings::update(cx, |s| {
@@ -465,7 +447,7 @@ impl SettingsWindow {
     pub(crate) fn open_commit_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = AppSettings::get(cx).commit_model.clone();
         let picker =
-            cx.new(|cx| ReviewModelPicker::with_title("Commit model", current, window, cx));
+            cx.new(|cx| ReviewModelPicker::for_purpose(Purpose::Commit, current, window, cx));
         self.commit_model_subscription = Some(cx.subscribe_in(
             &picker,
             window,
@@ -486,11 +468,7 @@ impl SettingsWindow {
     /// Saves the model that writes commit messages; `None` uses the default model.
     pub(crate) fn set_commit_model(&mut self, spec: Option<&str>, cx: &mut Context<Self>) {
         let models = &cx.global::<AppModels>().models;
-        let result = if spec.is_some_and(|spec| {
-            !models
-                .find(spec)
-                .is_some_and(|model| models.resolve_auth(&model.provider).is_some())
-        }) {
+        let result = if spec.is_some_and(|spec| models.inference_model(spec).is_none()) {
             Err(anyhow::anyhow!(
                 "unavailable commit model `{}`",
                 spec.unwrap_or_default()
@@ -694,9 +672,7 @@ impl SettingsWindow {
         let commit_model_label = commit_model
             .as_deref()
             .map(|spec| {
-                let usable = models
-                    .find(spec)
-                    .is_some_and(|model| models.resolve_auth(&model.provider).is_some());
+                let usable = models.inference_model(spec).is_some();
                 format!(
                     "{}{}",
                     crate::ui::model_display_name(spec),
@@ -988,7 +964,6 @@ impl Render for SettingsWindow {
             Page::Providers => self.render_providers(cx),
             Page::Permissions => self.render_permissions(cx),
             Page::Subagents => self.render_subagents(cx),
-            Page::ThirdHarness => self.render_harnesses(cx),
             Page::Appearance => self.render_appearance(cx),
             Page::Keybindings => self.render_keybindings(cx),
             Page::Mcp => self.render_mcp(cx),
@@ -1012,7 +987,6 @@ impl Render for SettingsWindow {
             .on_action(
                 cx.listener(|this, _: &crate::actions::CloseCompletion, _, cx| {
                     this.close_dialog(cx);
-                    this.close_harness_dialog(cx);
                 }),
             )
             .on_action(
@@ -1091,7 +1065,6 @@ impl Render for SettingsWindow {
                     ),
             )
             .children(self.render_provider_dialog(cx))
-            .children(self.render_harness_dialog(cx))
             .children(self.review_model_picker.clone())
             .children(self.commit_model_picker.clone())
     }

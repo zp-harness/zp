@@ -756,6 +756,12 @@ impl CodingSession {
         };
         let shadow = Arc::new(ShadowTurnTracker::new(&cwd));
         let mut agent_options = AgentOptions::with_models(models.clone(), model);
+        agent_options.acp = Some(crate::acp::session(
+            &models,
+            &cwd,
+            permissions.as_ref(),
+            true,
+        ));
         agent_options.thinking_level = thinking;
         agent_options.system_prompt = Some(system_prompt.clone());
         agent_options.tools = enabled_tools;
@@ -1134,6 +1140,9 @@ impl CodingSession {
 
     /// Expands prompt commands and `$skill` references; other input is returned as is.
     pub fn expand_input(&self, input: &str) -> String {
+        if self.agent.model().is_some_and(|m| m.api == zp_ai::Api::Acp) {
+            return input.to_owned();
+        }
         self.resources()
             .expand(input.trim_start())
             .unwrap_or_else(|| input.to_owned())
@@ -1254,8 +1263,9 @@ impl CodingSession {
         if self.agent.is_streaming() {
             return Err(AgentError::Busy);
         }
-        if self.agent.model().is_none() {
-            return Err(AgentError::NoModel);
+        let model = self.agent.model().ok_or(AgentError::NoModel)?;
+        if model.api == zp_ai::Api::Acp {
+            return self.agent.prompt(PromptInput(messages)).await;
         }
         let taken = {
             let mut cache = self
@@ -1428,6 +1438,9 @@ impl CodingSession {
 
     /// Effective automatic compaction limit for this session and model.
     pub fn compaction_threshold(&self, model: &Model) -> Option<u64> {
+        if model.api == zp_ai::Api::Acp {
+            return None;
+        }
         self.compaction
             .settings
             .threshold(model, self.agent.request_max_tokens())
@@ -1437,12 +1450,13 @@ impl CodingSession {
     /// themselves before a request; this is for showing it (and for tests).
     pub fn needs_compaction(&self) -> bool {
         self.agent.model().is_some_and(|model| {
-            compaction::should_compact(
-                self.context_tokens(),
-                &model,
-                self.agent.request_max_tokens(),
-                &self.compaction.settings,
-            )
+            model.api != zp_ai::Api::Acp
+                && compaction::should_compact(
+                    self.context_tokens(),
+                    &model,
+                    self.agent.request_max_tokens(),
+                    &self.compaction.settings,
+                )
         })
     }
 
@@ -1467,6 +1481,9 @@ impl CodingSession {
             bail!("cannot compact while the agent is running");
         }
         let model = self.agent.model().context("no model is selected")?;
+        if model.api == zp_ai::Api::Acp {
+            bail!("The ACP agent manages its own context");
+        }
         let overhead = self.request_overhead();
         let before = compaction::estimate_context(&self.agent.messages(), Some(&model), overhead);
         let Some(result) = self

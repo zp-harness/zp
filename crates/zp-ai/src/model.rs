@@ -24,6 +24,9 @@ pub enum Api {
     /// ChatGPT sign-in.
     #[serde(rename = "openai-codex-responses")]
     OpenAiCodexResponses,
+    /// Agent Client Protocol over stdio.
+    #[serde(rename = "acp")]
+    Acp,
     /// Scripted in-process provider for tests.
     #[serde(rename = "faux")]
     Faux,
@@ -37,6 +40,7 @@ impl Api {
             Self::OpenAiCompletions => "openai-completions",
             Self::OpenAiResponses => "openai-responses",
             Self::OpenAiCodexResponses => "openai-codex-responses",
+            Self::Acp => "acp",
             Self::Faux => "faux",
         }
     }

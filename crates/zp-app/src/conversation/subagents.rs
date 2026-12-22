@@ -1054,12 +1054,11 @@ impl ConversationView {
     }
 }
 
-/// A run's model as shown: another harness's marked as external (`agy/<model>`).
 fn model_label(model: &str, full: bool) -> String {
-    match model.strip_prefix("agy/") {
-        Some(model) => format!("{model} (agy · external)"),
-        None if full => model.to_owned(),
-        None => crate::ui::model_display_name(model).to_owned(),
+    if full {
+        model.to_owned()
+    } else {
+        crate::ui::model_display_name(model).to_owned()
     }
 }
 

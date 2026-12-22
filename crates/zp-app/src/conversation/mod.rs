@@ -1880,6 +1880,9 @@ impl ConversationView {
         let Some(model) = coding.agent().model() else {
             return;
         };
+        if model.api == zp_ai::Api::Acp {
+            return;
+        }
         let model = zp_core::title::title_model(&models, &model);
         let task = crate::gpui_tokio::Tokio::spawn(cx, async move {
             zp_core::title::generate_title(&models, &model, &first).await

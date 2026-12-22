@@ -24,7 +24,7 @@ pub use agent::{
     Agent, AgentError, AgentEvents, AgentOptions, AgentState, PromptInput, QueueMode, SteeringId,
     Subscription, stream_fn,
 };
-pub use agent_loop::StreamFn;
+pub use agent_loop::{AcpFn, AcpTurn, StreamFn};
 pub use event::AgentEvent;
 pub use hooks::{
     AfterToolCall, AgentHooks, BeforeModelRequest, BeforeToolCall, CompactionTrigger,

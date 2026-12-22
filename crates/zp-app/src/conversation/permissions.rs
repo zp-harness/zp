@@ -468,6 +468,23 @@ impl ConversationView {
         self.popover(div().w(px(320.)).p_1().children(items), cx)
     }
 
+    /// ACP agents own their tool calls, so these approvals have no transcript row.
+    pub(super) fn render_acp_approval(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let approval = self
+            .approvals
+            .iter()
+            .find(|a| a.request.tool_name == "acp")?;
+        let card = self.render_approval(&approval.request.tool_call_id, cx)?;
+        Some(
+            div()
+                .id("acp-approval")
+                .max_h(px(240.))
+                .overflow_y_scroll()
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
     /// The approval card under a tool call waiting for the user.
     pub(super) fn render_approval(
         &self,
@@ -582,6 +599,9 @@ impl ConversationView {
                         .child(div().text_color(accent).child("⚠"))
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
                 )
+                .when(request.tool_name == "acp", |card| {
+                    card.child(div().whitespace_normal().child(request.summary.clone()))
+                })
                 .children(request.reasons.iter().map(|reason| {
                     div()
                         .text_size(px(12.))
@@ -648,24 +668,26 @@ impl ConversationView {
                             }),
                     )
                 })
-                .child(
-                    div().key_context("ApprovalReason").child(
-                        text_input(ElementId::Name(format!("deny-reason-{call_id}").into()))
-                            .state(approval.reason.downgrade())
-                            .placeholder("Reason for denying (optional, sent to the agent)")
-                            .placeholder_color(gpui::Hsla::from(colors.text_muted))
-                            .caret_color(gpui::Hsla::from(colors.text))
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(colors.border)
-                            .bg(colors.background)
-                            .text_size(px(12.))
-                            .whitespace_nowrap(),
-                    ),
-                )
+                .when(request.tool_name != "acp", |card| {
+                    card.child(
+                        div().key_context("ApprovalReason").child(
+                            text_input(ElementId::Name(format!("deny-reason-{call_id}").into()))
+                                .state(approval.reason.downgrade())
+                                .placeholder("Reason for denying (optional, sent to the agent)")
+                                .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                                .caret_color(gpui::Hsla::from(colors.text))
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(colors.border)
+                                .bg(colors.background)
+                                .text_size(px(12.))
+                                .whitespace_nowrap(),
+                        ),
+                    )
+                })
                 .child(
                     div()
                         .flex()

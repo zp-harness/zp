@@ -409,8 +409,7 @@ impl PermissionPolicy {
             ReviewBackend::Llm => self
                 .review_model
                 .as_deref()
-                .and_then(|spec| models.find(spec))
-                .is_some_and(|model| models.resolve_auth(&model.provider).is_some()),
+                .is_some_and(|spec| models.inference_model(spec).is_some()),
             ReviewBackend::Jev => self.review_jev.endpoint().is_ok(),
         }
     }
@@ -824,6 +823,7 @@ impl PermissionGate {
                         .or_else(|| {
                             agent_model.map(|model| crate::title::title_model(&self.models, model))
                         })
+                        .filter(|model| model.api != zp_ai::Api::Acp)
                         .ok_or_else(|| anyhow::anyhow!("no review model is available"))?;
                     review::review_tool_call(
                         &self.models,

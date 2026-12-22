@@ -605,7 +605,6 @@ fn persistent_subagent_card_keeps_streaming_after_parent_returns(cx: &mut TestAp
                     description: String::new(),
                     thinking: zp_ai::ThinkingLevel::Low,
                     writes: false,
-                    harness: None,
                 },
             );
             settings.subagents = Some(config);
@@ -858,7 +857,6 @@ fn parallel_subagents_show_as_cards_and_open_their_runs_in_side_tabs(cx: &mut Te
                 description: String::new(),
                 thinking: zp_ai::ThinkingLevel::Low,
                 writes: false,
-                harness: None,
             };
             let mut subagents = SubagentSettings {
                 enabled: Some(true),
@@ -972,4 +970,48 @@ fn parallel_subagents_show_as_cards_and_open_their_runs_in_side_tabs(cx: &mut Te
             .text(),
         "a.txt says hello"
     );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn acp_approval_is_actionable_without_a_zp_tool_row(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    use zp_core::acp::{AcpHarness, AcpSettings};
+    let data = setup_models(cx, &[], false);
+    let script = data.path().join("agy");
+    std::fs::write(&script, r#"#!/bin/sh
+read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read -r new
+echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","models":{"currentModelId":"neon"}}}'
+read -r prompt
+echo '{"jsonrpc":"2.0","method":"session/request_permission","id":7,"params":{"sessionId":"s","toolCall":{"toolCallId":"a","title":"Run tests","rawInput":{"command":"cargo test"}},"options":[{"kind":"allow_once","optionId":"yes"}]}}'
+read -r answer
+case "$answer" in *'"optionId":"yes"'*) ;; *) exit 1 ;; esac
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"approved"}}}}'
+echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+"#).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut def = AcpSettings {
+        harness: AcpHarness::Agy,
+        command: Some(script.to_str().unwrap().into()),
+        sandbox: false,
+    }
+    .definition();
+    def.models.push("neon".into());
+    cx.update(|cx| {
+        cx.global::<crate::store::AppModels>()
+            .models
+            .register(zp_core::providers::custom_provider(&def).unwrap())
+    });
+    let (_dir, project) = project_dir();
+    let window = open(cx, &project);
+    let conversation = active(window, cx);
+    send(window, "test", cx);
+    click(window, "approval-approve", cx);
+    idle(&conversation, 2, cx);
+    conversation.read_with(cx, |view, _| {
+        assert_eq!(view.transcript().assistant(1).unwrap().text(), "approved");
+        assert!(view.pending_approvals().next().is_none());
+    });
 }

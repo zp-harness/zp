@@ -27,12 +27,15 @@ pub fn validate_custom_provider(def: &CustomProvider, existing: &[String]) -> an
         "a provider named `{}` already exists",
         def.id
     );
+    if api_of(def)? == Api::Acp {
+        return crate::acp::validate(def);
+    }
+    ensure!(def.acp.is_none(), "ACP settings require the acp API");
     let url = def.base_url.trim();
     ensure!(
         url.starts_with("http://") || url.starts_with("https://"),
         "the base URL must start with http:// or https://"
     );
-    api_of(def)?;
     for name in def.headers.keys() {
         ensure!(
             !name.is_empty() && name.chars().all(|c| c.is_ascii_graphic() && c != ':'),
@@ -74,11 +77,12 @@ pub fn plain_http_key_warning(base_url: &str, has_key: bool) -> Option<String> {
 
 fn api_of(def: &CustomProvider) -> anyhow::Result<Api> {
     match def.api.as_deref().unwrap_or("openai-completions") {
+        "acp" => Ok(Api::Acp),
         "openai-completions" => Ok(Api::OpenAiCompletions),
         "anthropic-messages" => Ok(Api::AnthropicMessages),
         "openai-responses" => Ok(Api::OpenAiResponses),
         other => bail!(
-            "unknown API `{other}` (use openai-completions, openai-responses or anthropic-messages)"
+            "unknown API `{other}` (use openai-completions, openai-responses, anthropic-messages or acp)"
         ),
     }
 }
@@ -114,6 +118,9 @@ pub fn custom_provider(def: &CustomProvider) -> anyhow::Result<Arc<dyn Provider>
             compat: ModelCompat::default(),
         })
         .collect();
+    if api == Api::Acp {
+        return crate::acp::provider(def, models);
+    }
     let name = if def.name.trim().is_empty() {
         def.id.clone()
     } else {

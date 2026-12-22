@@ -4,6 +4,7 @@
 //! [`CodingSession`] (agent + tools + persisted session), projects, the persisted UI
 //! state, and file change tracking (snapshots, diffs, restores, git). See `PLAN.md`.
 
+pub mod acp;
 pub mod app_state;
 pub mod attachments;
 pub mod changes;

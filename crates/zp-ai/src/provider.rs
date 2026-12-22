@@ -56,6 +56,12 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Local agent executable and argv. ACP sessions own their conversation
+    /// and tools and cannot serve raw model requests.
+    fn acp_command(&self) -> Option<(String, Vec<String>)> {
+        None
+    }
+
     /// The matching provider id on models.dev, if any.
     fn models_dev_id(&self) -> Option<&str> {
         None
@@ -246,6 +252,10 @@ impl Provider for HttpProvider {
             Api::OpenAiResponses | Api::OpenAiCodexResponses => {
                 api::openai_responses::stream(model, context.clone(), options)
             }
+            Api::Acp => error_stream(
+                AssistantMessage::empty(model.api.as_str(), &model.provider, &model.id),
+                "ACP requires a local agent provider",
+            ),
             Api::Faux => error_stream(
                 AssistantMessage::empty(model.api.as_str(), &model.provider, &model.id),
                 "the faux API is only available through FauxProvider",

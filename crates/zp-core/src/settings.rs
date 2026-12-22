@@ -175,7 +175,7 @@ impl TranscriptSettings {
     }
 }
 
-/// An OpenAI-compatible (or Anthropic-compatible) endpoint added by the user.
+/// An HTTP endpoint or a local ACP agent added by the user.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CustomProvider {
@@ -183,8 +183,12 @@ pub struct CustomProvider {
     pub id: String,
     pub name: String,
     /// API base URL, e.g. `http://localhost:11434/v1`.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub base_url: String,
-    /// Wire protocol: `openai-completions` (default) or `anthropic-messages`.
+    /// The ACP harness and optional executable override, from personal settings only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acp: Option<crate::acp::AcpSettings>,
+    /// Wire protocol. Defaults to OpenAI Chat Completions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api: Option<String>,
     /// Extra request headers.
@@ -199,26 +203,6 @@ pub struct CustomProvider {
     /// Model ids; empty means the models the endpoint lists.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
-}
-
-/// Other agent harnesses that subagents can run on.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct HarnessSettings {
-    /// The agy CLI.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub agy: Option<crate::subagents::agy::AgySettings>,
-}
-
-impl HarnessSettings {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// How subagents run agy, when it is on.
-    pub fn agy_config(&self) -> Option<crate::subagents::agy::AgyConfig> {
-        self.agy.as_ref().and_then(|agy| agy.config())
-    }
 }
 
 /// The contents of a `settings.json`. Unknown keys are kept when saving.
@@ -250,9 +234,6 @@ pub struct Settings {
     /// Optional read-only delegation and model assignments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagents: Option<crate::subagents::SubagentSettings>,
-    /// Other agent harnesses subagents can run on (personal settings only).
-    #[serde(skip_serializing_if = "HarnessSettings::is_default")]
-    pub harnesses: HarnessSettings,
     /// System notifications for background conversations (default on).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
@@ -291,11 +272,56 @@ impl Settings {
     /// Reads `path`; a missing file gives the defaults.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text)
+            Ok(text) => Self::parse(&text)
                 .with_context(|| format!("{} is not valid settings", path.display())),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error).with_context(|| format!("could not read {}", path.display())),
         }
+    }
+
+    /// Upgrade the old opt-in CLI and profile ids on the next settings save.
+    /// The old headless write overrides never grant an ACP permission.
+    fn parse(text: &str) -> serde_json::Result<Self> {
+        if !text.contains("\"harness") {
+            return serde_json::from_str(text);
+        }
+        let mut raw: Value = serde_json::from_str(text)?;
+        if let Some(profiles) = raw
+            .pointer_mut("/subagents/profiles")
+            .and_then(Value::as_object_mut)
+        {
+            for profile in profiles.values_mut() {
+                if profile["harness"] == "agy"
+                    && let Some(model) = profile["model"].as_str()
+                {
+                    profile["model"] = Value::String(format!("agy/{model}"));
+                }
+            }
+        }
+        let mut settings: Self = serde_json::from_value(raw)?;
+        if let Some(mut legacy) = settings.other.remove("harnesses") {
+            let agy = legacy.get_mut("agy").map(Value::take).unwrap_or_default();
+            if agy["enabled"] == true && !settings.providers.iter().any(|p| p.id == "agy") {
+                let mut def = crate::acp::AcpSettings {
+                    harness: crate::acp::AcpHarness::Agy,
+                    command: agy["command"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                    sandbox: agy["sandbox"] == true,
+                }
+                .definition();
+                def.models = agy["models"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m["id"].as_str().map(str::to_owned))
+                    .collect();
+                settings.providers.push(def);
+            }
+        }
+        Ok(settings)
     }
 
     /// Reads `path`, logging problems and falling back to the defaults.
@@ -327,15 +353,12 @@ pub struct ProjectSettings {
 impl ProjectSettings {
     /// The delegation policy: personal settings, restricted by the project's.
     pub fn subagents(&self) -> crate::subagents::SubagentSettings {
-        let mut settings = crate::subagents::SubagentSettings::effective(
+        crate::subagents::SubagentSettings::effective(
             self.global.subagents.as_ref(),
             self.project
                 .as_ref()
                 .and_then(|project| project.subagents.as_ref()),
-        );
-        // Only the personal settings choose the harness programs.
-        settings.agy = self.global.harnesses.agy_config();
-        settings
+        )
     }
 
     /// Loads the global settings from `data_dir` and, if `trusted`, the project's.
@@ -424,6 +447,33 @@ mod tests {
         assert_eq!(
             settings.permission_policy(root, None).network_access,
             NetworkAccess::Block
+        );
+    }
+
+    #[test]
+    fn old_agy_settings_become_a_provider_and_qualified_profile() {
+        let settings = Settings::parse(r#"{
+          "harnesses":{"agy":{"enabled":true,"command":"/opt/agy","sandbox":true,"writeMode":"skipPermissions","models":[{"id":"neon"}]}},
+          "subagents":{"profiles":{"gem":{"harness":"agy","model":"neon","writes":true}}}
+        }"#).unwrap();
+        let provider = &settings.providers[0];
+        assert_eq!(provider.models, ["neon"]);
+        assert_eq!(provider.api.as_deref(), Some("acp"));
+        let acp = provider.acp.as_ref().unwrap();
+        assert_eq!(acp.command.as_deref(), Some("/opt/agy"));
+        assert!(acp.sandbox);
+        assert_eq!(
+            settings.subagents.as_ref().unwrap().profiles["gem"].model,
+            "agy/neon"
+        );
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert!(!saved.contains("harnesses") && !saved.contains("skipPermissions"));
+        assert_eq!(Settings::parse(&saved).unwrap(), settings);
+        assert!(
+            Settings::parse(r#"{"harnesses":{"agy":{"enabled":false}}}"#)
+                .unwrap()
+                .providers
+                .is_empty()
         );
     }
 

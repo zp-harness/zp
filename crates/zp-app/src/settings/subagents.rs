@@ -5,14 +5,14 @@ use gpui::{
 use gpui_elements::editable_text::{EditableTextState, TextChanged};
 use zp_ai::ThinkingLevel;
 use zp_core::subagents::{
-    Approval, Assignment, Harness, MAX_REQUESTS_PER_TASK, MAX_TIMEOUT_SECONDS, Profile,
-    SubagentSettings, configured_model, model_endpoint, valid_profile_id,
+    Approval, Assignment, MAX_REQUESTS_PER_TASK, MAX_TIMEOUT_SECONDS, Profile, SubagentSettings,
+    configured_model, model_endpoint, valid_profile_id,
 };
 
 use super::{
     ButtonKind, SettingsWindow, button, input, page_body, radio, section, segmented, text_field,
 };
-use crate::review_model_picker::{ReviewModelEvent, ReviewModelPicker};
+use crate::review_model_picker::{Purpose, ReviewModelEvent, ReviewModelPicker};
 use crate::store::{AppModels, AppSettings};
 use crate::theme::ActiveTheme;
 
@@ -194,23 +194,6 @@ impl SettingsWindow {
 
     /// Checks the profile form; `model` is the model to save it with, `None` to choose
     /// one in the model picker.
-    /// Opens the model picker for profile `id` (screenshots).
-    #[cfg(feature = "visual-tests")]
-    pub(crate) fn open_subagent_model_picker_for(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let purpose = AppSettings::get(cx)
-            .subagents
-            .as_ref()
-            .and_then(|settings| settings.profiles.get(id))
-            .map(|profile| profile.description.clone())
-            .unwrap_or_default();
-        self.pick_subagent_model(id.to_owned(), purpose, window, cx);
-    }
-
     pub(crate) fn submit_subagent_profile(
         &mut self,
         model: Option<String>,
@@ -247,8 +230,7 @@ impl SettingsWindow {
         }
     }
 
-    /// Saves profile `id` with the model of picker spec `spec`: a provider's model,
-    /// `inherit`, or another harness's (`agy:<model>`).
+    /// Saves a provider/model pair or `inherit`.
     fn save_subagent_profile(
         &mut self,
         id: String,
@@ -260,14 +242,10 @@ impl SettingsWindow {
             .subagents
             .as_ref()
             .and_then(|settings| settings.profiles.get(&id))
-            .is_some_and(|profile| profile.spec() == spec);
-        let (harness, model) = match Harness::parse_spec(&spec) {
-            Some((harness, model)) => (Some(harness), model.to_owned()),
-            None => (None, spec.clone()),
-        };
+            .is_some_and(|profile| profile.model == spec);
+        let model = spec;
         // A model kept from before may be unavailable for now; a new choice must work.
-        if harness.is_none()
-            && model != "inherit"
+        if model != "inherit"
             && !unchanged
             && configured_model(&cx.global::<AppModels>().models, &model).is_none()
         {
@@ -292,7 +270,6 @@ impl SettingsWindow {
                     description,
                     thinking,
                     writes,
-                    harness,
                 },
             );
         });
@@ -319,12 +296,9 @@ impl SettingsWindow {
             .subagents
             .as_ref()
             .and_then(|settings| settings.profiles.get(&id))
-            .map(Profile::spec);
-        // Also the models of other harnesses set up in Third Harness.
-        let external = super::harness::external_models(cx);
-        let picker = cx.new(|cx| {
-            ReviewModelPicker::with_external("Subagent model", current, external, window, cx)
-        });
+            .map(|profile| profile.model.clone());
+        let picker =
+            cx.new(|cx| ReviewModelPicker::for_purpose(Purpose::Subagent, current, window, cx));
         self.review_model_subscription = Some(cx.subscribe_in(
             &picker,
             window,
@@ -508,7 +482,7 @@ impl SettingsWindow {
         let editing = settings.profiles.get(&typed_id).cloned();
         let actions = match &editing {
             Some(profile) => {
-                let model = profile.spec();
+                let model = profile.model.clone();
                 div()
                     .flex()
                     .flex_wrap()
@@ -642,40 +616,17 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let resolved = (profile.model != "inherit" && profile.harness.is_none())
+        let resolved = (profile.model != "inherit")
             .then(|| configured_model(&cx.global::<AppModels>().models, &profile.model));
-        let model = match (profile.harness, &resolved) {
-            // Run through another harness's command line.
-            (Some(Harness::Agy), _) => {
-                let name = super::harness::agy_model_name(&profile.model, cx)
-                    .map(|name| format!("{name} · "))
-                    .unwrap_or_default();
-                let set_up = AppSettings::get(cx)
-                    .harnesses
-                    .agy
-                    .as_ref()
-                    .is_some_and(|agy| agy.is_enabled());
-                format!(
-                    "{name}{} (agy · external){}",
-                    profile.model,
-                    if set_up {
-                        ""
-                    } else {
-                        " · set up agy in Third Harness"
-                    }
-                )
-            }
-            (None, None) => "Main model".to_owned(),
-            (None, Some(Some(model))) => match model_endpoint(model) {
+        let model = match &resolved {
+            None => "Main model".to_owned(),
+            Some(Some(model)) => match model_endpoint(model) {
                 Some(endpoint) => format!("{} · {endpoint}", profile.model),
                 None => profile.model.clone(),
             },
-            (None, Some(None)) => format!("{} · unavailable", profile.model),
+            Some(None) => format!("{} · unavailable", profile.model),
         };
-        // The levels the model offers (all of them for the main model, unknown here; the
-        // harness's models carry their level).
         let (levels, thinking) = match resolved.flatten() {
-            _ if profile.harness.is_some() => (Vec::new(), profile.thinking),
             Some(model) => (
                 model.supported_thinking_levels(),
                 model.clamp_thinking_level(profile.thinking),

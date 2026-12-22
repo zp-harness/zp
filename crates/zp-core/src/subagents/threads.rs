@@ -27,9 +27,8 @@ use crate::permissions::PermissionGate;
 use super::run::{RunLog, RunRecorder, SubagentRuns};
 use super::settings::{Approval, SubagentSettings};
 use super::{
-    BuiltChildAgent, Live, MAX_CONTEXT_BYTES, MAX_RESULT_BYTES, Report, Runner, Status,
-    TRUNCATED_NOTE, Task, apply_profile_schema, ask_delegation_approval, build_native_child_agent,
-    resolve_task,
+    BuiltChildAgent, Live, MAX_CONTEXT_BYTES, MAX_RESULT_BYTES, Report, Status, TRUNCATED_NOTE,
+    Task, apply_profile_schema, ask_delegation_approval, build_child_agent, resolve_task,
 };
 
 pub const SPAWN_AGENT_TOOL: &str = "spawn_agent";
@@ -297,11 +296,6 @@ impl SubagentThreadManager {
             Ok(task) => task,
             Err(error) => return ToolCallDecision::block(error.to_string()),
         };
-        if matches!(task.runner, Runner::Agy { .. }) {
-            return ToolCallDecision::block(
-                "Persistent subagent threads do not support the agy harness; use subagent or a native model profile",
-            );
-        }
         {
             let mut prepared = self.lock_prepared();
             if prepared.run_id != call.run.id {
@@ -363,13 +357,13 @@ impl SubagentThreadManager {
         };
         let ordinal = self.next_id.fetch_add(1, Ordering::Relaxed);
         let agent_id = format!("agent-{ordinal}");
-        let model_label = task.runner.label();
+        let model_label = task.model.qualified_id();
         let changes: Arc<Mutex<Vec<RecordedChange>>> = Arc::default();
         let BuiltChildAgent {
             agent,
             requests,
             initial_prompt,
-        } = build_native_child_agent(
+        } = build_child_agent(
             &self.models,
             &self.settings,
             self.permissions.as_ref(),
@@ -1188,7 +1182,7 @@ impl AgentTool for SpawnAgentTool {
             },
             "required": ["task"]
         });
-        apply_profile_schema(&mut schema, self.manager.settings(), false);
+        apply_profile_schema(&mut schema, self.manager.settings());
         schema
     }
 

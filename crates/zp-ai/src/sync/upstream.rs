@@ -129,7 +129,7 @@ pub async fn list_upstream_models(
             list_openai(base_url, api_key, cancel).await?
         }
         Api::OpenAiCodexResponses => list_codex(base_url, api_key, cancel).await?,
-        Api::Faux => return Err(SyncError::Unsupported),
+        Api::Acp | Api::Faux => return Err(SyncError::Unsupported),
     };
     let mut seen = HashSet::new();
     Ok(models

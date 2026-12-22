@@ -12,7 +12,7 @@ use crate::auth::{
 };
 use crate::catalog::builtin_providers;
 use crate::event::{AssistantMessageStream, collect_message, error_stream};
-use crate::model::Model;
+use crate::model::{Api, Model};
 use crate::oauth::{LoginInteraction, OAuthFlow};
 use crate::options::StreamOptions;
 use crate::provider::Provider;
@@ -321,11 +321,12 @@ impl Models {
             .filter(|p| provider.is_none_or(|id| p.id() == id))
             .flat_map(|p| {
                 let models = self.provider_models(p).to_vec();
-                match (p.oauth(), self.credentials.credential(p.id())) {
-                    (Some(flow), Some(Credential::OAuth(credential))) => {
-                        flow.filter_models(&credential, models)
-                    }
-                    _ => models,
+                if let Some(flow) = p.oauth()
+                    && let Some(Credential::OAuth(credential)) = self.credentials.credential(p.id())
+                {
+                    flow.filter_models(&credential, models)
+                } else {
+                    models
                 }
             })
             .collect()
@@ -355,14 +356,29 @@ impl Models {
         })
     }
 
+    /// A configured inference model for tasks such as review or commit messages.
+    /// ACP agents own their interaction loop and cannot serve as a model backend.
+    pub fn inference_model(&self, spec: &str) -> Option<Model> {
+        self.find(spec)
+            .filter(|model| model.api != Api::Acp && self.resolve_auth(&model.provider).is_some())
+    }
+
     /// The provider's default model, if it is in the effective list.
     pub fn default_model(&self, provider: &str) -> Option<Model> {
         let provider = self.provider(provider)?;
+        let models = self.provider_models(&provider);
+        if matches!(provider.api_endpoint(), Some((Api::Acp, _))) {
+            // ACP discovery puts the agent's current model first, before the
+            // effective catalog is sorted for display.
+            let list = self.upstream(provider.id());
+            let preferred = list.as_ref().and_then(|list| list.models.first());
+            return preferred
+                .and_then(|item| models.iter().find(|model| model.id == item.id))
+                .or_else(|| models.first())
+                .cloned();
+        }
         let id = provider.default_model_id()?;
-        self.provider_models(&provider)
-            .iter()
-            .find(|m| m.id == id)
-            .cloned()
+        models.iter().find(|m| m.id == id).cloned()
     }
 
     /// Resolves credentials for `provider` without making a request. A sign-in resolves
@@ -370,6 +386,14 @@ impl Models {
     /// refreshes it).
     pub fn resolve_auth(&self, provider: &str) -> Option<ResolvedAuth> {
         let registered = self.provider(provider)?;
+        // A local ACP agent manages its own login. A previously stored key
+        // with the same provider id must never be passed to it.
+        if matches!(registered.api_endpoint(), Some((Api::Acp, _))) {
+            return Some(ResolvedAuth {
+                api_key: None,
+                source: AuthSource::NotRequired,
+            });
+        }
         match self.credentials.credential(provider) {
             Some(Credential::ApiKey(key)) => {
                 return Some(ResolvedAuth {

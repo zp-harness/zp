@@ -2526,6 +2526,7 @@ impl ConversationView {
                             .child("Compacting the conversation…"),
                     )
                 })
+                .children(self.render_acp_approval(cx))
                 .children(self.render_queued_prompts(cx))
                 .children(self.render_plan_review(cx));
         let input_width = self.composer_input_width.clone();

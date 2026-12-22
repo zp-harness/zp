@@ -32,6 +32,17 @@ use crate::tool::{AgentTool, AgentToolResult, ToolContext, ToolExecutionMode, To
 pub type StreamFn =
     Arc<dyn Fn(&Model, &Context, StreamOptions) -> AssistantMessageStream + Send + Sync>;
 
+/// The only input to an ACP turn. No system instructions, tool definitions,
+/// previous messages or inferred context cross this boundary.
+pub struct AcpTurn {
+    pub input: Vec<zp_ai::UserContent>,
+    pub previous_response: Option<String>,
+    pub planning: bool,
+    pub cancel: CancellationToken,
+}
+
+pub type AcpFn = Arc<dyn Fn(&Model, AcpTurn) -> AssistantMessageStream + Send + Sync>;
+
 /// Receives every event of a run, in order.
 pub(crate) type Emit = Arc<dyn Fn(AgentEvent) + Send + Sync>;
 
@@ -45,6 +56,7 @@ pub(crate) struct LoopConfig {
     pub tools: Vec<Arc<dyn AgentTool>>,
     pub tool_execution: ToolExecutionMode,
     pub stream: StreamFn,
+    pub acp: Option<AcpFn>,
     pub request_options: StreamOptions,
     pub hooks: Arc<dyn AgentHooks>,
 }
@@ -67,7 +79,16 @@ pub(crate) async fn run_loop(
     emit: &Emit,
     cancel: &CancellationToken,
 ) -> Vec<AgentMessage> {
-    let declarations: Vec<Tool> = config.tools.iter().map(|tool| tool.declaration()).collect();
+    let acp = config.run.model.api == zp_ai::Api::Acp;
+    // Only an explicit retry (no new prompts) can resend the last input.
+    let mut turn_start = context
+        .len()
+        .saturating_sub(usize::from(prompts.is_empty()));
+    let declarations = if acp {
+        Vec::new()
+    } else {
+        config.tools.iter().map(|tool| tool.declaration()).collect()
+    };
     let mut added = Vec::new();
     let push = |context: &mut Vec<AgentMessage>, message: AgentMessage, added: &mut Vec<_>| {
         context.push(message.clone());
@@ -106,7 +127,8 @@ pub(crate) async fn run_loop(
                 cancel,
             )
             .await;
-            let message = stream_response(config, &context, &declarations, emit, cancel).await;
+            let message =
+                stream_response(config, &context, turn_start, &declarations, emit, cancel).await;
             push(&mut context, message.clone().into(), &mut added);
             if matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) {
                 let may_recover = !recovered_overflow && message.stop_reason == StopReason::Error;
@@ -136,6 +158,17 @@ pub(crate) async fn run_loop(
                 return added;
             }
 
+            // ACP owns all tool execution. Only a new user input may start another turn.
+            if acp {
+                turn_start = context.len();
+                emit(AgentEvent::TurnEnd {
+                    message,
+                    tool_results: Vec::new(),
+                });
+                has_more_tool_calls = false;
+                pending = poll(&mut queues.steering, cancel);
+                continue;
+            }
             let calls: Vec<ToolCall> = message.tool_calls().cloned().collect();
             // Cut off at the length limit before producing anything: the context may have
             // left no room for the answer. The session decides; one recovery per run.
@@ -235,7 +268,7 @@ async fn compact_context(
     emit: &Emit,
     cancel: &CancellationToken,
 ) -> bool {
-    if cancel.is_cancelled() {
+    if config.run.model.api == zp_ai::Api::Acp || cancel.is_cancelled() {
         return false;
     }
     let started = || emit(AgentEvent::ContextCompacting { trigger });
@@ -273,6 +306,7 @@ async fn compact_context(
 async fn stream_response(
     config: &LoopConfig,
     context: &[AgentMessage],
+    turn_start: usize,
     declarations: &[Tool],
     emit: &Emit,
     cancel: &CancellationToken,
@@ -295,29 +329,60 @@ async fn stream_response(
         );
     }
 
-    let transformed = config.hooks.transform_context(context, cancel).await;
-    if cancel.is_cancelled() {
-        return finish(
-            failed_message(&config.run.model, StopReason::Aborted, ABORTED),
-            false,
-        );
-    }
-    let messages = config
-        .hooks
-        .convert_to_llm(transformed.as_deref().unwrap_or(context));
-    let request = Context {
-        system_prompt: config.system_prompt.clone(),
-        messages,
-        tools: declarations.to_vec(),
+    let model = &config.run.model;
+    let mut stream = if model.api == zp_ai::Api::Acp {
+        let Some(acp) = &config.acp else {
+            return finish(
+                failed_message(model, StopReason::Error, "ACP needs a conversation"),
+                false,
+            );
+        };
+        // A fresh user turn can include multiple queued messages. Never
+        // convert a context update, summary or tool result to a user prompt.
+        let previous_response = context[..turn_start]
+            .last()
+            .and_then(AgentMessage::as_assistant)
+            .filter(|m| m.provider == model.provider && m.api == "acp")
+            .and_then(|m| m.response_id.clone());
+        let input = context[turn_start..]
+            .iter()
+            .filter_map(|m| match m.as_llm()? {
+                zp_ai::Message::User(user) => Some(user.content.iter().cloned()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        emit(AgentEvent::ModelRequestStart);
+        acp(
+            model,
+            AcpTurn {
+                input,
+                previous_response,
+                planning: config.tools.iter().any(|tool| tool.name() == "submit_plan"),
+                cancel: cancel.clone(),
+            },
+        )
+    } else {
+        let transformed = config.hooks.transform_context(context, cancel).await;
+        if cancel.is_cancelled() {
+            return finish(failed_message(model, StopReason::Aborted, ABORTED), false);
+        }
+        let messages = config
+            .hooks
+            .convert_to_llm(transformed.as_deref().unwrap_or(context));
+        let request = Context {
+            system_prompt: config.system_prompt.clone(),
+            messages,
+            tools: declarations.to_vec(),
+        };
+        let options = StreamOptions {
+            thinking: config.run.thinking_level,
+            cancel: cancel.clone(),
+            ..config.request_options.clone()
+        };
+        emit(AgentEvent::ModelRequestStart);
+        (config.stream)(model, &request, options)
     };
-    let options = StreamOptions {
-        thinking: config.run.thinking_level,
-        cancel: cancel.clone(),
-        ..config.request_options.clone()
-    };
-
-    emit(AgentEvent::ModelRequestStart);
-    let mut stream = (config.stream)(&config.run.model, &request, options);
     let mut started = false;
     while let Some(event) = stream.next().await {
         match event {

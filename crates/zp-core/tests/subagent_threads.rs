@@ -24,7 +24,6 @@ fn profile(model: &FauxProvider) -> Profile {
         description: "Worker profile".into(),
         thinking: ThinkingLevel::Low,
         writes: false,
-        harness: None,
     }
 }
 

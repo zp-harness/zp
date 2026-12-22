@@ -18,7 +18,7 @@ use zp_ai::{
 };
 
 use crate::agent_loop::{
-    Emit, LoopConfig, LoopQueues, StreamFn, failed_message, panic_message, run_loop,
+    AcpFn, Emit, LoopConfig, LoopQueues, StreamFn, failed_message, panic_message, run_loop,
 };
 use crate::event::AgentEvent;
 use crate::hooks::{AgentHooks, NoHooks};
@@ -130,6 +130,8 @@ impl From<Vec<AgentMessage>> for PromptInput {
 pub struct AgentOptions {
     /// Produces model responses.
     pub stream: StreamFn,
+    /// Dedicated client for self-contained ACP agents, separate from inference.
+    pub acp: Option<AcpFn>,
     /// Model for future runs; runs fail with [`AgentError::NoModel`] until one is set.
     pub model: Option<Model>,
     /// Requested reasoning level (clamped per model by the provider layer).
@@ -158,6 +160,7 @@ impl AgentOptions {
     pub fn new(stream: StreamFn, model: impl Into<Option<Model>>) -> Self {
         Self {
             stream,
+            acp: None,
             model: model.into(),
             thinking_level: ThinkingLevel::Off,
             system_prompt: None,
@@ -231,6 +234,7 @@ struct State {
 
 struct Settings {
     stream: StreamFn,
+    acp: Option<AcpFn>,
     hooks: Arc<dyn AgentHooks>,
     tool_execution: ToolExecutionMode,
     request_options: StreamOptions,
@@ -427,6 +431,7 @@ impl Agent {
                 }),
                 settings: Mutex::new(Settings {
                     stream: options.stream,
+                    acp: options.acp,
                     hooks: options.hooks,
                     tool_execution: options.tool_execution,
                     request_options: options.request_options,
@@ -867,6 +872,7 @@ impl Agent {
                 tools: state.tools.clone(),
                 tool_execution: settings.tool_execution,
                 stream: settings.stream.clone(),
+                acp: settings.acp.clone(),
                 request_options: settings.request_options.clone(),
                 hooks: settings.hooks.clone(),
             };

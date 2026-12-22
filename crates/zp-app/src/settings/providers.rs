@@ -10,6 +10,7 @@ use gpui::{
 use gpui_elements::editable_text::EditableTextState;
 use zp_ai::oauth::{LoginEvent, LoginInteraction, LoginOptions, ManualInput};
 use zp_ai::{AuthSource, CancellationToken, UpstreamModel};
+use zp_core::acp::{AcpHarness, AcpSettings};
 use zp_core::model_catalog::SyncOutcome;
 use zp_core::settings::CustomProvider;
 
@@ -24,6 +25,8 @@ pub struct ProviderForm {
     pub id: Entity<EditableTextState>,
     pub name: Entity<EditableTextState>,
     pub base_url: Entity<EditableTextState>,
+    acp: Option<AcpSettings>,
+    pub command: Entity<EditableTextState>,
     pub key: Entity<EditableTextState>,
     pub headers: Entity<EditableTextState>,
     pub models: Entity<EditableTextState>,
@@ -59,6 +62,12 @@ impl ProviderForm {
             id: input(def.map(|d| d.id.clone()).unwrap_or_default(), cx),
             name: input(def.map(|d| d.name.clone()).unwrap_or_default(), cx),
             base_url: input(def.map(|d| d.base_url.clone()).unwrap_or_default(), cx),
+            acp: def.and_then(|d| d.acp.clone()),
+            command: input(
+                def.and_then(|d| d.acp.as_ref()?.command.clone())
+                    .unwrap_or_default(),
+                cx,
+            ),
             key: input("", cx),
             headers: input(headers.join("\n"), cx),
             models: input(def.map(|d| d.models.join("\n")).unwrap_or_default(), cx),
@@ -75,7 +84,13 @@ impl ProviderForm {
     /// Index of the "Model list" row among the form's rows (title, [id], name, base URL,
     /// API, key, headers, models, model list), to scroll results into view.
     fn test_row(&self) -> usize {
-        if self.editing.is_some() { 7 } else { 8 }
+        if self.acp.is_some() {
+            4
+        } else if self.editing.is_some() {
+            7
+        } else {
+            8
+        }
     }
 
     /// The last endpoint test (tests).
@@ -142,6 +157,11 @@ impl ProviderForm {
     /// The provider described by the form.
     fn definition(&self, cx: &App) -> anyhow::Result<CustomProvider> {
         let text = |input: &Entity<EditableTextState>| input.read(cx).as_str().trim().to_owned();
+        if let Some(mut acp) = self.acp.clone() {
+            let command = text(&self.command);
+            acp.command = (!command.is_empty()).then_some(command);
+            return Ok(acp.definition());
+        }
         let mut headers = std::collections::BTreeMap::new();
         for line in text(&self.headers)
             .lines()
@@ -154,6 +174,7 @@ impl ProviderForm {
             headers.insert(name.trim().to_owned(), value.trim().to_owned());
         }
         Ok(CustomProvider {
+            acp: None,
             id: text(&self.id),
             name: text(&self.name),
             base_url: text(&self.base_url),
@@ -533,8 +554,35 @@ impl SettingsWindow {
                 .cloned()
         });
         let form = ProviderForm::new(def.as_ref(), cx);
-        let focus = if def.is_some() { &form.name } else { &form.id };
+        let focus = if form.acp.is_some() {
+            &form.command
+        } else if def.is_some() {
+            &form.name
+        } else {
+            &form.id
+        };
         focus.read(cx).focus_handle(cx).focus(window, cx);
+        self.dialog_subscription = None;
+        self.dialog = Some(ProviderDialog::Custom(Box::new(form)));
+        cx.notify();
+    }
+
+    pub fn open_acp_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if AppSettings::get(cx)
+            .providers
+            .iter()
+            .any(|def| def.id == AcpHarness::Agy.id() && def.acp.is_some())
+        {
+            self.open_provider_form(Some(AcpHarness::Agy.id()), window, cx);
+            return;
+        }
+        let mut form = ProviderForm::new(None, cx);
+        form.acp = Some(AcpSettings {
+            harness: AcpHarness::Agy,
+            command: None,
+            sandbox: false,
+        });
+        form.command.read(cx).focus_handle(cx).focus(window, cx);
         self.dialog_subscription = None;
         self.dialog = Some(ProviderDialog::Custom(Box::new(form)));
         cx.notify();
@@ -638,7 +686,9 @@ impl SettingsWindow {
         let models = cx.global::<AppModels>().models.clone();
         let listing = crate::gpui_tokio::Tokio::spawn(cx, async move {
             let cancel = CancellationToken::new();
-            let api_key = if !typed_key.is_empty() {
+            let api_key = if !provider.accepts_api_key() {
+                None
+            } else if !typed_key.is_empty() {
                 Some(typed_key)
             } else if let Some(id) = editing.filter(|id| models.resolve_auth(id).is_some()) {
                 models
@@ -688,8 +738,10 @@ impl SettingsWindow {
         let result = AppSettings::update(cx, |settings| settings.providers.retain(|p| p.id != id))
             .and_then(|()| {
                 let app = cx.global::<AppModels>();
+                if app.models.provider(id).is_some_and(|p| p.accepts_api_key()) {
+                    app.credentials.remove(id)?;
+                }
                 app.models.remove_provider(id);
-                app.credentials.remove(id)?;
                 if let Some(cache) = AppModels::catalog_cache(cx) {
                     cache.clear_upstream(&cx.global::<AppModels>().models, id)?;
                 }
@@ -756,7 +808,7 @@ impl SettingsWindow {
                             div()
                                 .text_size(px(12.))
                                 .text_color(colors.text_muted)
-                                .child("Sign in with your account, or use an API key."),
+                                .child("Connect an account, API endpoint or local ACP agent."),
                         ),
                 )
                 .child(
@@ -773,7 +825,7 @@ impl SettingsWindow {
                     .border_1()
                     .border_color(colors.border)
                     .text_color(colors.text_muted)
-                    .child("No provider is configured yet. Click Add Provider… to sign in, add an API key or a custom endpoint."),
+                    .child("No provider is configured yet. Click Add Provider… to get started."),
             );
         }
         for (index, id) in configured.iter().enumerate() {
@@ -781,8 +833,13 @@ impl SettingsWindow {
                 continue;
             };
             let id = id.clone();
-            let (key_text, has_key) = key_status(models.resolve_auth(&id).map(|a| a.source));
-            let stored = credentials.is_stored(&id);
+            let acp = matches!(provider.api_endpoint(), Some((zp_ai::Api::Acp, _)));
+            let (key_text, has_key) = if acp {
+                ("Local agent · stdio".to_owned(), true)
+            } else {
+                key_status(models.resolve_auth(&id).map(|a| a.source))
+            };
+            let stored = !acp && credentials.is_stored(&id);
             let is_custom = custom.contains(&id);
             let model_count = models.models(Some(&id)).len();
             let listed = status
@@ -804,7 +861,7 @@ impl SettingsWindow {
             let signed_in = models.is_signed_in(&id);
             let can_sign_in = provider.oauth().is_some();
             let needs_key =
-                (provider.requires_api_key() && provider.accepts_api_key()) || is_custom;
+                provider.accepts_api_key() && (provider.requires_api_key() || is_custom);
             let actions = div()
                 .flex()
                 .gap_1p5()
@@ -916,7 +973,7 @@ impl SettingsWindow {
                             .text_size(px(10.))
                             .bg(colors.code_background)
                             .text_color(colors.text_muted)
-                            .child("custom"),
+                            .child(if acp { "ACP" } else { "custom" }),
                     )
                 })
                 .child(div().flex_1())
@@ -1091,7 +1148,7 @@ impl SettingsWindow {
             .gap_2()
             .child(Self::dialog_title(
                 "Add a provider".into(),
-                "Choose a provider to sign in or add its API key, or add your own endpoint.",
+                "Choose a service, a local ACP agent or a custom endpoint.",
                 cx,
             ))
             .child(text_field(filter, "Search providers…", cx))
@@ -1099,6 +1156,25 @@ impl SettingsWindow {
                 div()
                     .flex()
                     .flex_col()
+                    .when(
+                        "acp agy antigravity cli"
+                            .contains(&filter.read(cx).as_str().trim().to_lowercase()),
+                        |this| {
+                            this.child(
+                                row(
+                                    "choose-acp".into(),
+                                    "ACP…".into(),
+                                    AcpHarness::Agy.name().into(),
+                                )
+                                .debug_selector(|| "choose-acp".into())
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.open_acp_form(window, cx)
+                                    }),
+                                ),
+                            )
+                        },
+                    )
                     .children(providers.into_iter().enumerate().map(
                         |(index, (id, name, configured))| {
                             let detail = if configured {
@@ -1398,8 +1474,12 @@ impl SettingsWindow {
     fn render_endpoint_test(&self, form: &ProviderForm, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let running = matches!(form.test, Some(EndpointTest::Running));
-        let typed_models = !form.models.read(cx).as_str().trim().is_empty();
+        let typed_models = form.acp.is_none() && !form.models.read(cx).as_str().trim().is_empty();
         let status = match &form.test {
+            None if form.acp.is_some() => (
+                "Start agy and list its models over ACP.".into(),
+                colors.text_muted,
+            ),
             None => (
                 "Fetch the endpoint's model list with these settings.".to_owned(),
                 colors.text_muted,
@@ -1532,6 +1612,63 @@ impl SettingsWindow {
                 .child(label(name))
                 .child(div().flex_1().min_w_0().overflow_x_hidden().child(field))
         };
+        if let Some(acp) = &form.acp {
+            let harness = super::segmented(
+                "acp-harness",
+                AcpHarness::ALL
+                    .into_iter()
+                    .map(|h| (h.name().to_owned(), h == acp.harness)),
+                cx,
+                |this, index, cx| {
+                    if let Some(ProviderDialog::Custom(form)) = &mut this.dialog
+                        && let Some(acp) = &mut form.acp
+                    {
+                        acp.harness = AcpHarness::ALL[index];
+                        form.test = None;
+                    }
+                    cx.notify();
+                },
+            )
+            .into_any_element();
+            let sandbox = crate::ui::checkbox(
+                "acp-sandbox",
+                "Use agy's terminal sandbox (--sandbox)",
+                acp.sandbox,
+                cx,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(ProviderDialog::Custom(form)) = &mut this.dialog
+                    && let Some(acp) = &mut form.acp
+                {
+                    acp.sandbox = !acp.sandbox;
+                    form.test = None;
+                }
+                cx.notify();
+            }));
+            let executable = text_field(&form.command, "agy from PATH, or an absolute path", cx);
+            return div()
+                .id("provider-dialog-body")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&form.scroll)
+                .gap_3()
+                .child(Self::dialog_title(
+                    "ACP provider".into(),
+                    "Sign in with `agy acp --login` first. agy manages the conversation and tools. ZP forwards your input and shows permission requests.",
+                    cx,
+                ))
+                .child(row("Harness", div().flex().child(harness).into_any_element()))
+                .child(row("Executable", executable.into_any_element()))
+                .child(row("Sandbox", sandbox.into_any_element()))
+                .child(row("Model list", self.render_endpoint_test(form, cx)))
+                .when_some(form.error.clone(), |this, error| {
+                    this.child(div().text_size(px(12.)).text_color(colors.error).child(error))
+                })
+                .into_any_element();
+        }
         // A field with a line of text below it.
         let noted = |field: AnyElement, note: Option<(String, gpui::Rgba, &'static str)>| {
             div()

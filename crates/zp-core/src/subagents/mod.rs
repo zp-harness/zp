@@ -2,7 +2,6 @@
 //! settings give write access, tasks that change files and run commands in the workspace
 //! under the parent's permission mode.
 
-pub mod agy;
 mod run;
 mod settings;
 mod threads;
@@ -31,8 +30,8 @@ use crate::permissions::{AskReason, PermissionGate, PermissionRequest, ToolKind}
 
 pub use run::{RunLog, SubagentRuns};
 pub use settings::{
-    Approval, Assignment, Harness, MAX_REQUESTS_PER_TASK, MAX_TIMEOUT_SECONDS, Profile,
-    SubagentSettings, valid_profile_id,
+    Approval, Assignment, MAX_REQUESTS_PER_TASK, MAX_TIMEOUT_SECONDS, Profile, SubagentSettings,
+    valid_profile_id,
 };
 pub use threads::{
     CLOSE_AGENT_TOOL, CloseAgentTool, SEND_AGENT_INPUT_TOOL, SPAWN_AGENT_TOOL, SendAgentInputTool,
@@ -284,7 +283,7 @@ impl Report {
     fn queued(task: &Task) -> Self {
         Self {
             profile: task.profile.clone(),
-            model: task.runner.label(),
+            model: task.model.qualified_id(),
             status: Status::Queued,
             elapsed_ms: 0,
             model_requests: 0,
@@ -333,33 +332,9 @@ pub fn model_endpoint(model: &Model) -> Option<String> {
     matches!(url.scheme(), "https" | "http").then(|| origin.ascii_serialization())
 }
 
-/// What a task runs on (one per delegated call, so the variants' sizes do not matter).
-#[allow(clippy::large_enum_variant)]
-pub(super) enum Runner {
-    /// ZP's own child agent with this model.
-    Model {
-        model: Model,
-        thinking: ThinkingLevel,
-    },
-    /// The agy CLI with this agy model ID.
-    Agy {
-        model: String,
-        config: agy::AgyConfig,
-    },
-}
-
-impl Runner {
-    /// The model as shown in reports.
-    pub(super) fn label(&self) -> String {
-        match self {
-            Self::Model { model, .. } => model.qualified_id(),
-            Self::Agy { model, .. } => format!("agy/{model}"),
-        }
-    }
-}
-
 pub(super) struct Task {
-    pub(super) runner: Runner,
+    pub(super) model: Model,
+    thinking: ThinkingLevel,
     pub(super) profile: Option<String>,
     pub(super) purpose: String,
     pub(super) instructions: String,
@@ -568,34 +543,9 @@ impl SubagentTool {
         });
         let started = Instant::now();
         let changes: Arc<Mutex<Vec<RecordedChange>>> = Arc::default();
-        let finished = match task.runner {
-            Runner::Agy {
-                ref model,
-                ref config,
-            } => {
-                let prompt = agy_prompt(&task);
-                let timeout = self.settings.timeout_seconds().map(Duration::from_secs);
-                let outcome = agy::run(
-                    config,
-                    agy::AgyTask {
-                        cwd: &task.scope.root,
-                        sandbox: self.permissions.as_ref().map(|gate| gate.local_sandbox()),
-                        model,
-                        prompt: &prompt,
-                        writes: task.writes,
-                        timeout,
-                    },
-                    &cancel,
-                    &*observe,
-                )
-                .await;
-                Finished::from_agy(outcome)
-            }
-            Runner::Model { .. } => {
-                self.run_native(task, ctx, &cancel, observe, changes.clone())
-                    .await
-            }
-        };
+        let finished = self
+            .run_child(task, ctx, &cancel, observe, changes.clone())
+            .await;
         recorder.finish();
         // Kept for showing the run once the session is reopened.
         report.transcript = RunLog::store(&self.blobs, &finished.messages)
@@ -639,8 +589,8 @@ impl SubagentTool {
         Ok(result.with_details(report.details_with_changes(&changes)))
     }
 
-    /// Runs a task on ZP's own child agent.
-    async fn run_native(
+    /// Runs one delegated task in a separate conversation.
+    async fn run_child(
         &self,
         task: Task,
         ctx: &ToolContext,
@@ -653,7 +603,7 @@ impl SubagentTool {
             agent: child,
             requests,
             initial_prompt: prompt,
-        } = build_native_child_agent(
+        } = build_child_agent(
             &self.models,
             &self.settings,
             self.permissions.as_ref(),
@@ -780,7 +730,7 @@ impl AgentTool for SubagentTool {
             },
             "required": ["task"]
         });
-        apply_profile_schema(&mut schema, &self.settings, true);
+        apply_profile_schema(&mut schema, &self.settings);
         schema
     }
 
@@ -1095,51 +1045,6 @@ struct Finished {
     model_requests: usize,
 }
 
-impl Finished {
-    fn from_agy(outcome: agy::AgyOutcome) -> Self {
-        let (status, text) = match outcome.end {
-            agy::AgyEnd::Completed(text) if !text.trim().is_empty() => (Status::Completed, text),
-            agy::AgyEnd::Completed(_) => (
-                Status::Failed,
-                "agy returned no answer (an action it needed may have been denied)".to_owned(),
-            ),
-            agy::AgyEnd::Failed(error) => (Status::Failed, error),
-            agy::AgyEnd::Cancelled => (Status::Cancelled, "Subagent task cancelled".to_owned()),
-            agy::AgyEnd::TimedOut => (Status::TimedOut, "Subagent task timed out".to_owned()),
-        };
-        Self {
-            status,
-            text,
-            messages: outcome.messages,
-            usage: outcome.usage,
-            model_requests: outcome.responses,
-        }
-    }
-}
-
-/// The prompt of a task run on agy, which takes no separate system prompt.
-fn agy_prompt(task: &Task) -> String {
-    let role = if task.writes {
-        "You can read the workspace, change files, and run commands when the task calls for it; \
-         keep changes to what it needs and avoid \
-         destructive commands. Return a concise conclusion, the files you changed, the commands \
-         you ran and their results, evidence with file paths and line numbers, and any blockers."
-    } else {
-        "You are a read-only subagent working on a delegated task."
-    };
-    let mut prompt = role.to_owned();
-    if !task.purpose.is_empty() {
-        prompt.push_str(&format!("\n\nRole: {}", task.purpose));
-    }
-    prompt.push_str("\n\n");
-    prompt.push_str(&task_prompt(
-        &task.instructions,
-        task.context.as_deref(),
-        &task.scope,
-    ));
-    prompt
-}
-
 fn task_prompt(instructions: &str, context: Option<&str>, scope: &WorkspaceScope) -> String {
     let mut prompt = format!("Task\n{instructions}");
     if let Some(context) = context {
@@ -1156,15 +1061,8 @@ fn task_prompt(instructions: &str, context: Option<&str>, scope: &WorkspaceScope
     prompt
 }
 
-pub(super) fn apply_profile_schema(
-    schema: &mut Value,
-    settings: &SubagentSettings,
-    include_external_harnesses: bool,
-) {
-    let offered: Vec<(&String, &Profile)> = settings
-        .offered_profiles()
-        .filter(|(_, profile)| include_external_harnesses || profile.harness.is_none())
-        .collect();
+pub(super) fn apply_profile_schema(schema: &mut Value, settings: &SubagentSettings) {
+    let offered: Vec<_> = settings.offered_profiles().collect();
     if !offered.is_empty() {
         let descriptions = offered
             .iter()
@@ -1174,11 +1072,7 @@ pub(super) fn apply_profile_schema(
                 } else {
                     "read-only"
                 };
-                let harness = profile
-                    .harness
-                    .map(|harness| format!(", runs on {}", harness.label()))
-                    .unwrap_or_default();
-                format!("{id} ({access}{harness}): {}", profile.description)
+                format!("{id} ({access}): {}", profile.description)
             })
             .collect::<Vec<_>>()
             .join("; ");
@@ -1214,16 +1108,17 @@ pub(super) fn resolve_task(
     if context.is_some_and(|context| context.len() > MAX_CONTEXT_BYTES) {
         bail!("Keep the optional context under {MAX_CONTEXT_BYTES} bytes");
     }
-    let (runner, profile, purpose) = match settings.assignment() {
+    let (model, thinking, profile, purpose) = match settings.assignment() {
         Assignment::FollowMainModel => {
             if args.get("profile").is_some() {
                 bail!("Omit profile in Follow main model mode");
             }
-            let runner = Runner::Model {
-                model: call.run.model.clone(),
-                thinking: call.run.thinking_level,
-            };
-            (runner, None, String::new())
+            (
+                call.run.model.clone(),
+                call.run.thinking_level,
+                None,
+                String::new(),
+            )
         }
         Assignment::TaskProfiles => {
             let id = args["profile"]
@@ -1235,34 +1130,32 @@ pub(super) fn resolve_task(
                 .find(|(offered, _)| offered.as_str() == id)
                 .map(|(_, profile)| profile)
                 .context("Subagent profile is not allowlisted")?;
-            let runner = match profile.harness {
-                Some(Harness::Agy) => Runner::Agy {
-                    model: profile.model.clone(),
-                    config: settings.agy.clone().context("agy is not set up")?,
-                },
-                None => Runner::Model {
-                    model: if profile.model == "inherit" {
-                        call.run.model.clone()
-                    } else {
-                        configured_model(models, &profile.model).with_context(|| {
-                            format!("Model {} is unavailable for profile {id}", profile.model)
-                        })?
-                    },
-                    thinking: profile.thinking,
-                },
+            let model = if profile.model == "inherit" {
+                call.run.model.clone()
+            } else {
+                configured_model(models, &profile.model).with_context(|| {
+                    format!("Model {} is unavailable for profile {id}", profile.model)
+                })?
             };
-            (runner, Some(id.to_owned()), profile.description.clone())
+            (
+                model,
+                profile.thinking,
+                Some(id.to_owned()),
+                profile.description.clone(),
+            )
         }
     };
-    if let Runner::Model { model, .. } = &runner
-        && models.resolve_auth(&model.provider).is_none()
-    {
+    if models.resolve_auth(&model.provider).is_none() {
         bail!("Provider {} needs credentials", model.provider);
     }
     let scope = WorkspaceScope::new(root, &args["paths"])?;
+    if model.api == zp_ai::Api::Acp && !scope.paths.is_empty() {
+        bail!("ACP agents manage their own file tools and cannot enforce a paths restriction");
+    }
     let writes = settings.writes_allowed(profile.as_deref());
     Ok(Task {
-        runner,
+        model,
+        thinking,
         profile,
         purpose,
         instructions: instructions.to_owned(),
@@ -1282,14 +1175,9 @@ pub(super) async fn ask_delegation_approval(
     let Some(gate) = permissions else {
         return ToolCallDecision::block("Subagent approval is unavailable");
     };
-    let destination = match &task.runner {
-        Runner::Model { model, .. } => {
-            let target = model.qualified_id();
-            model_endpoint(model)
-                .map_or(target.clone(), |endpoint| format!("{target} · {endpoint}"))
-        }
-        Runner::Agy { model, config } => format!("{} CLI · {model}", config.command),
-    };
+    let target = task.model.qualified_id();
+    let destination = model_endpoint(&task.model)
+        .map_or(target.clone(), |endpoint| format!("{target} · {endpoint}"));
     let destination = match &task.profile {
         Some(profile) => format!("{destination} ({profile} profile)"),
         None => destination,
@@ -1327,7 +1215,7 @@ pub(super) struct BuiltChildAgent {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_native_child_agent(
+pub(super) fn build_child_agent(
     models: &Models,
     settings: &SubagentSettings,
     permissions: Option<&Arc<PermissionGate>>,
@@ -1337,12 +1225,11 @@ pub(super) fn build_native_child_agent(
     parent_call_id: &str,
     changes: Arc<Mutex<Vec<RecordedChange>>>,
 ) -> BuiltChildAgent {
-    let Runner::Model { model, thinking } = &task.runner else {
-        unreachable!("a native task");
-    };
-    let (model, thinking) = (model.clone(), *thinking);
+    let (model, thinking) = (task.model.clone(), task.thinking);
     let limit = settings.max_model_requests_per_task();
     let requests = Arc::new(AtomicUsize::new(0));
+    let acp = (model.api == zp_ai::Api::Acp)
+        .then(|| crate::acp::session(models, &task.scope.root, permissions, task.writes));
     let models = models.clone();
     let request_count = requests.clone();
     let mut options = AgentOptions::new(
@@ -1361,6 +1248,29 @@ pub(super) fn build_native_child_agent(
     options.thinking_level = thinking;
     options.request_options.max_tokens = settings.max_output_tokens();
     options.request_options.max_retries = Some(0);
+    if let Some(acp) = acp {
+        let mut initial_prompt = task.instructions.clone();
+        if let Some(context) = &task.context {
+            initial_prompt.push_str("\n\n");
+            initial_prompt.push_str(context);
+        }
+        let count = requests.clone();
+        options.acp = Some(Arc::new(move |model, turn| {
+            let made = count.fetch_add(1, Ordering::Relaxed);
+            if limit.is_some_and(|limit| made >= limit) {
+                return zp_ai::error_stream(
+                    AssistantMessage::empty("acp", &model.provider, &model.id),
+                    "Subagent request limit reached",
+                );
+            }
+            acp(model, turn)
+        }));
+        return BuiltChildAgent {
+            agent: Agent::new(options),
+            requests,
+            initial_prompt,
+        };
+    }
     let initial_prompt = task_prompt(&task.instructions, task.context.as_deref(), &task.scope);
     let scope = Arc::new(task.scope.clone());
     options.tools = subagent_tools(&scope.root)
