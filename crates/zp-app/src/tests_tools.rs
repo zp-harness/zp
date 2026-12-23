@@ -789,16 +789,20 @@ fn a_subagent_with_write_access_asks_on_its_card_and_its_changes_are_diffed_and_
     // Approving file changes for the session lets the second one through; the command
     // still asks, also on the subagent's card.
     click(window, "approval-approve-session", cx);
+    // The calls run in parallel, so the command prompt can arrive before the write finishes.
     wait_until(cx, |cx| {
         conversation.read_with(cx, |view, _| {
             view.pending_approvals()
                 .next()
                 .is_some_and(|request| request.tool_name == "bash")
-        })
+        }) && std::fs::read_to_string(project.join("b.txt")).is_ok_and(|text| text == "new\n")
     });
     let request = conversation.read_with(cx, |view, _| view.pending_approvals().next().cloned());
     assert_eq!(request.unwrap().tool_call_id, call_id);
-    assert!(std::fs::read_to_string(project.join("b.txt")).is_ok());
+    assert!(
+        !project.join("made.txt").exists(),
+        "the command still needs approval"
+    );
     click(window, "approval-approve", cx);
     idle(&conversation, 3, cx);
     assert!(project.join("made.txt").exists());
